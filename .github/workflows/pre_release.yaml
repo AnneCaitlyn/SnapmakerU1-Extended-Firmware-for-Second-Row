@@ -68,13 +68,13 @@ jobs:
         FIRMWARE_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
         # Repository variable, set only on the upstream repository
         FIRMWARE_UPGRADE_URL: ${{ vars.FIRMWARE_UPGRADE_URL }}
-      run: ./dev.sh make build PROFILE=extended OUTPUT_FILE=U1_extended_${{ env.GIT_VERSION }}_upgrade.bin
+      run: ./dev.sh make build PROFILE=extended-secondrow OUTPUT_FILE=U1_extended-second-row_${{ env.GIT_VERSION }}_upgrade.bin
 
     - name: Generate Changelog
       run: make changelog >> RELEASE.md
 
     - name: Append checksums to release notes
-      run: node .github/scripts/append_checksums.js RELEASE.md U1_extended_${{ env.GIT_VERSION }}_upgrade.bin
+      run: node .github/scripts/append_checksums.js RELEASE.md U1_extended-second-row_${{ env.GIT_VERSION }}_upgrade.bin
 
     - name: 'Release debian files'
       uses: ncipollo/release-action@v1

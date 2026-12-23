@@ -19,21 +19,24 @@ CONFIG_COMMAND = HERE.parent / "root/usr/local/bin/second-row-config"
 
 
 class SecondRowGeneratorTest(unittest.TestCase):
-    def run_generator(self, directory, settings, level=4):
+    def run_generator(self, directory, settings, level=4, speed_config=None):
         tools = directory / "second_row_tools.cfg"
         rack = directory / "rack_lift.cfg"
+        args = [
+            sys.executable,
+            "-I",
+            str(GENERATOR),
+            f"--settings={settings}",
+            f"--level={level}",
+            "--head-fw=test-head-firmware",
+            f"--rack-lift={rack}",
+            f"--rack-lift-template={RACK_TEMPLATE}",
+        ]
+        if speed_config:
+            args.append(f"--toolchange-speed-config={speed_config}")
+        args.append(str(tools))
         result = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                str(GENERATOR),
-                f"--settings={settings}",
-                f"--level={level}",
-                "--head-fw=test-head-firmware",
-                f"--rack-lift={rack}",
-                f"--rack-lift-template={RACK_TEMPLATE}",
-                str(tools),
-            ],
+            args,
             capture_output=True,
             text=True,
         )
@@ -54,7 +57,32 @@ class SecondRowGeneratorTest(unittest.TestCase):
             self.assertIn("[gcode_button sr_row_up]", tools)
             self.assertIn("[servo sr_lock_upper]", tools)
             self.assertIn("[servo sr_lock_lower]", tools)
+            self.assertIn("[servo sr_wiper]", tools)
+            self.assertIn("[gcode_macro SR_PRIME]", tools)
+            self.assertIn("[gcode_macro SR_FLOW_CALIBRATE_T4]", tools)
             self.assertIn("REPLACE_WITH_LIFT_PICO_CHIP_ID", rack)
+
+    def test_paxx_tool_change_speeds_override_settings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            speed_config = directory / "10_max_speed.cfg"
+            speed_config.write_text(
+                "[extruder]\n"
+                "fast_move_speed: 550\n"
+                "slow_move_speed: 45\n"
+                "grab_speed: 30\n"
+                "switch_accel: 7000\n"
+            )
+
+            result, tools_path, _ = self.run_generator(
+                directory, SETTINGS, speed_config=speed_config
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            tools = tools_path.read_text()
+            self.assertIn("fast_move_speed: 550", tools)
+            self.assertIn("slow_move_speed: 45", tools)
+            self.assertIn("grab_speed: 30", tools)
+            self.assertIn("switch_accel: 7000", tools)
 
     def test_bad_settings_fail_without_output(self):
         with tempfile.TemporaryDirectory() as temp:

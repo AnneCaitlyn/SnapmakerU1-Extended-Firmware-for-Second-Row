@@ -14,9 +14,10 @@ TOOLS = []
 # Head firmware build, part of the by-id name. It changes when the heads are re-flashed after a printer
 # firmware update: Klipper then cannot find the heads until it matches.
 HEAD_FW = '20261130204510-d41714fe05'
-# Bed drop for a second-row change, from wherever the bed is: the lowered row hangs this far below the nozzle
-# plane (the prototype's dock moves needed bed Z 10.102 with an empty bed), so a printed part's top clears it
-BED_DROP = 10.102
+# Bed drop for a second-row change, from wherever the bed is. Current Fusion V82: the three nozzle pads are
+# 6.7946 mm below the nozzle plane in the lowered pose and throughout the complete 90-degree sweep. Rounded up
+# to 0.1 mm so a printed part's top clears the row. The stationary wiper is not part of this value.
+BED_DROP = 6.8
 # mm/s of the bed drop and its restore (the printer's max_z_velocity)
 BED_SPEED = 30
 # Extra distance in front of the row heads' idle Y before the row moves: at the idle Y a head on the carriage was
@@ -29,12 +30,17 @@ FRONT_CLEARANCE = 15
 FRONT_SPEED = 550
 # Lift, measured 2026-12-05 with the D12 drum: RACK_TEST_JOG TURNS=-2.7 SPEED=3 lifts the row from its lower
 # rest to the up position (negative = up). Speeds in motor turns/s, accelerations in turns/s^2.
-# At 6 turns/s^2 the 2.7-turn move just reaches 4 turns/s (about 1.35 s).
+# Raise: 4 turns/s at 6 turns/s^2, about 1.35 s. Lower: 5 turns/s at 10 turns/s^2, about 1.04 s.
 UP_TURNS = -2.7
 RAISE_SPEED = 4
-LOWER_SPEED = 4
+LOWER_SPEED = 5
 RAISE_ACCEL = 6
-LOWER_ACCEL = 6
+LOWER_ACCEL = 10
+# Stock tool-change profile. A printer generation can override these with --toolchange-speed-config=<PAXX cfg>.
+ROW2_FAST_MOVE_SPEED = 400
+ROW2_SLOW_MOVE_SPEED = 60
+ROW2_GRAB_SPEED = 10
+ROW2_SWITCH_ACCEL = 5000
 # Wait after a lift move before anything else moves. Lowering: the row comes to rest before the carriage docks.
 # Raising: the motor holds the row clear of everything, so no wait.
 RAISE_SETTLE_MS = 0
@@ -55,7 +61,7 @@ ROW_UP_SWITCH = None
 # Park switches in the heads' holders on the lifter arms, {tool: pin}: NO microswitch, COM to GND, NO to the pin
 # (internal pull-up); closed = head seated. Heads without one keep the interim sensor (PARK_HALL).
 PARK_SWITCHES = {}
-# Planned pins (tools/wiring), each can be changed in the settings file: the row switches, and a park switch per head.
+# Planned pins, each can be changed in the settings file: the row switches, and a park switch per head.
 # Head 7 has no planned pin: with every wiring option fitted all of Pico A's GPIOs are in use, so its [head 7]
 # section has to name one.
 ROW_DOWN_PIN = 'lift:gpio7'
@@ -66,7 +72,7 @@ PARK_PINS = {4: 'lift:gpio0', 5: 'lift:gpio1', 6: 'lift:gpio17'}
 ROW_DROP_ACTION = 'shutdown'
 # ms after a lift move has ended before the row switches are read
 SWITCH_SETTLE_MS = 20
-# Row-lock servos on the lift Pico (SG90s on the 6 V servo rail, tools/wiring: upper GP28, lower GP22), each
+# Row-lock servos on the lift Pico (SG90s on the 6 V servo rail: upper GP28, lower GP22), each
 # enabled on its own like the switches: its pin once fitted, None until then. --all-locks uses the planned pins.
 # The upper lock holds the raised row, the lower lock holds it on its lower stops. Before every lift move both open;
 # after it, the lock for the new position closes. The lower lock needs rack_lift.cfg's dummy enable_pin off gpio22.
@@ -83,20 +89,43 @@ UPPER_LOCK_STROKE = 10
 LOWER_LOCK_OPEN = 90
 LOWER_LOCK_STROKE = 20
 # ms a lock servo gets for its move before the next servo or the lift moves. One servo moves at a time: the servo
-# buck is sized for one SG90 at stall (tools/wiring). An SG90 turns 60 degrees in about 0.1 s.
+# buck is sized for one SG90 at stall. An SG90 turns 60 degrees in about 0.1 s.
 LOCK_MOVE_MS = 300
 # SG90 pulse widths (s) for 0 and 180 degrees
 SERVO_MIN_PULSE = 0.0005
 SERVO_MAX_PULSE = 0.0025
+# Rear-right wiper/chute. With the default 3-head row these use GP8 for the
+# SG90 and GP9 for the NO parked switch. The four-head test deliberately disables the station because it needs GP8
+# for H7. In the current mechanism, 0 deg is working over the rear-right corner and 90 deg pulls the station
+# out of the print area. The XY values are the current (working) Fusion geometry.
+WIPER_SERVO_PIN = None
+WIPER_PARK_PIN = None
+WIPER_PARK_ANGLE = 90
+WIPER_WORK_ANGLE = 0
+WIPER_MOVE_MS = 700
+WIPER_BED_DROP = 11.3
+WIPER_CLEAR_X = 220.0
+WIPER_CLEAR_Y = 220.0
+WIPER_SAFE_X = 240.0
+WIPER_SAFE_Y = 250.0
+WIPER_PURGE_X = 266.0
+WIPER_PURGE_Y = 262.0
+WIPER_X_MIN = 256.5
+WIPER_X_MAX = 263.7
+WIPER_Y_MIN = 244.8
+WIPER_Y_MAX = 258.8
+WIPER_SPEED = 6000
+WIPER_ACCEL = 5000
 
 USAGE = ('usage: make_second_row_tools_cfg.py [--settings=FILE] [--level=1-4] [--firmware=VERSION | --head-fw=BUILD |\n'
-         '       --head-fw-file=FILE] [--rack-lift=OUT] [--all-switches] [--all-locks] second_row_tools.cfg')
+         '       --head-fw-file=FILE] [--rack-lift=OUT] [--toolchange-speed-config=FILE]\n'
+         '       [--all-switches] [--all-locks] second_row_tools.cfg')
 args = [a for a in sys.argv[1:] if not a.startswith('--')]
 opts = dict(a[2:].split('=', 1) for a in sys.argv[1:] if a.startswith('--') and '=' in a)
 flags = [a for a in sys.argv[1:] if a.startswith('--') and '=' not in a]
 unknown = [a for a in list(opts) + [f[2:] for f in flags] if a not in (
     'settings', 'level', 'firmware', 'head-fw', 'head-fw-file', 'rack-lift', 'rack-lift-template', 'all-switches',
-    'all-locks')]
+    'all-locks', 'toolchange-speed-config')]
 if len(args) != 1 or unknown:
     sys.exit(USAGE + ('\nunknown option: --%s' % unknown[0] if unknown else ''))
 SETTINGS = opts.get('settings', os.path.join(HERE, 'second_row.example.cfg'))
@@ -116,7 +145,16 @@ TUNABLE = {
     'upper_lock_pin': 'UPPER_LOCK_PIN', 'lower_lock_pin': 'LOWER_LOCK_PIN', 'upper_lock_open': 'UPPER_LOCK_OPEN',
     'upper_lock_stroke': 'UPPER_LOCK_STROKE', 'lower_lock_open': 'LOWER_LOCK_OPEN',
     'lower_lock_stroke': 'LOWER_LOCK_STROKE', 'lock_move_ms': 'LOCK_MOVE_MS', 'servo_min_pulse': 'SERVO_MIN_PULSE',
-    'servo_max_pulse': 'SERVO_MAX_PULSE',
+    'servo_max_pulse': 'SERVO_MAX_PULSE', 'wiper_servo_pin': 'WIPER_SERVO_PIN',
+    'wiper_park_pin': 'WIPER_PARK_PIN', 'wiper_park_angle': 'WIPER_PARK_ANGLE',
+    'wiper_work_angle': 'WIPER_WORK_ANGLE', 'wiper_move_ms': 'WIPER_MOVE_MS',
+    'wiper_bed_drop': 'WIPER_BED_DROP', 'wiper_clear_x': 'WIPER_CLEAR_X', 'wiper_clear_y': 'WIPER_CLEAR_Y',
+    'wiper_safe_x': 'WIPER_SAFE_X', 'wiper_safe_y': 'WIPER_SAFE_Y',
+    'wiper_purge_x': 'WIPER_PURGE_X', 'wiper_purge_y': 'WIPER_PURGE_Y', 'wiper_x_min': 'WIPER_X_MIN',
+    'wiper_x_max': 'WIPER_X_MAX', 'wiper_y_min': 'WIPER_Y_MIN', 'wiper_y_max': 'WIPER_Y_MAX',
+    'wiper_speed': 'WIPER_SPEED', 'wiper_accel': 'WIPER_ACCEL',
+    'row2_fast_move_speed': 'ROW2_FAST_MOVE_SPEED', 'row2_slow_move_speed': 'ROW2_SLOW_MOVE_SPEED',
+    'row2_grab_speed': 'ROW2_GRAB_SPEED', 'row2_switch_accel': 'ROW2_SWITCH_ACCEL',
 }
 cfg = configparser.ConfigParser(inline_comment_prefixes=('#', ';'), interpolation=None)
 try:
@@ -134,7 +172,7 @@ for key, value in row.items():
         fail('unknown key %r in [second_row]' % key)
     name = TUNABLE[key]
     old = globals()[name]
-    if isinstance(old, str):
+    if isinstance(old, str) or old is None:
         globals()[name] = value.strip()
         continue
     try:
@@ -142,6 +180,22 @@ for key, value in row.items():
     except ValueError:
         fail('%s must be a number, got %r' % (key, value))
     globals()[name] = int(num) if isinstance(old, int) and num == int(num) else num
+speed_config_path = opts.get('toolchange-speed-config')
+if speed_config_path:
+    speed_cfg = configparser.ConfigParser(inline_comment_prefixes=('#', ';'), interpolation=None)
+    try:
+        if not speed_cfg.read(speed_config_path):
+            fail('toolchange speed config %r not found' % speed_config_path)
+        speed_section = speed_cfg['extruder']
+        for key, name in (
+                ('fast_move_speed', 'ROW2_FAST_MOVE_SPEED'),
+                ('slow_move_speed', 'ROW2_SLOW_MOVE_SPEED'),
+                ('grab_speed', 'ROW2_GRAB_SPEED'),
+                ('switch_accel', 'ROW2_SWITCH_ACCEL')):
+            value = speed_section.getfloat(key)
+            globals()[name] = int(value) if value == int(value) else value
+    except (configparser.Error, KeyError, ValueError) as e:
+        fail('invalid toolchange speed config %r: %s' % (speed_config_path, e))
 LIFT_CHIP_ID = row.get('lift_chip_id', '').strip() or 'REPLACE_WITH_LIFT_PICO_CHIP_ID'
 if [s for s in cfg.sections() if s != 'second_row' and not re.fullmatch(r'head \d+', s)]:
     fail('the sections are [second_row] and [head 4] ... [head 7]')
@@ -167,6 +221,33 @@ PARK_PINS = {n: PARK_PINS[n] for n in heads if PARK_PINS.get(n)}
 ROW2_IDLE_Y = min(t[3] for t in TOOLS)
 ROW2_FRONT_Y = ROW2_IDLE_Y - FRONT_CLEARANCE
 LAST = heads[-1]
+if 'wiper_servo_pin' not in row and 'wiper_park_pin' not in row and LAST <= 6:
+    WIPER_SERVO_PIN = 'lift:gpio8'
+    WIPER_PARK_PIN = 'lift:gpio9'
+WIPER_FITTED = bool(WIPER_SERVO_PIN and WIPER_PARK_PIN)
+if bool(WIPER_SERVO_PIN) != bool(WIPER_PARK_PIN):
+    fail('wiper_servo_pin and wiper_park_pin must be set together (or both empty)')
+if WIPER_FITTED:
+    if not 0 <= WIPER_PARK_ANGLE <= 180 or not 0 <= WIPER_WORK_ANGLE <= 180:
+        fail('wiper angles must be 0-180')
+    if WIPER_PARK_ANGLE == WIPER_WORK_ANGLE:
+        fail('wiper_park_angle and wiper_work_angle must be different')
+    if WIPER_MOVE_MS <= 0 or WIPER_BED_DROP <= 0:
+        fail('wiper_move_ms and wiper_bed_drop must be positive')
+    if not 0 <= WIPER_CLEAR_X <= 240 or not 0 <= WIPER_CLEAR_Y <= 240:
+        fail('wiper clear position must stay at least 31 mm from the working station')
+    if WIPER_SAFE_X >= 271 or not 0 <= WIPER_SAFE_Y <= 335:
+        fail('wiper safe position is outside the U1 XY travel')
+    if not 0 <= WIPER_X_MIN <= WIPER_X_MAX <= 271:
+        fail('wiper_x_min and wiper_x_max must be an ordered range within X 0-271')
+    if not 0 <= WIPER_Y_MIN <= WIPER_Y_MAX <= 274:
+        fail('wiper_y_min and wiper_y_max must be an ordered range within reachable Y 0-274')
+    if not WIPER_X_MIN <= WIPER_PURGE_X <= 271 or not 0 <= WIPER_PURGE_Y <= 274:
+        fail('wiper purge point must be within the reachable print area')
+    if WIPER_SPEED <= 0 or WIPER_ACCEL <= 0:
+        fail('wiper_speed and wiper_accel must be positive')
+if min(ROW2_FAST_MOVE_SPEED, ROW2_SLOW_MOVE_SPEED, ROW2_GRAB_SPEED, ROW2_SWITCH_ACCEL) <= 0:
+    fail('row2 tool-change speeds and acceleration must be positive')
 
 if '--all-switches' in flags:
     ROW_DOWN_SWITCH, ROW_UP_SWITCH, PARK_SWITCHES = ROW_DOWN_PIN, ROW_UP_PIN, dict(PARK_PINS)
@@ -180,14 +261,14 @@ HEAD_FW_BY_FIRMWARE = {
     '2.2.0-paxx12-develop-7a94b56': '20261207143731-107748fea9',
     '2.2.0-paxx12-develop-5f58921': '20261207143731-107748fea9',
 }
-# --level=N (or level: N in the settings): the wiring levels of tools/wiring, each adding to the one before. Sets
+# --level=N (or level: N in the settings): the wiring levels, each adding to the one before. Sets
 # every switch and lock setting.
 HEADS_H = 'H4' if LAST == 4 else 'H4-H%d' % LAST
 LEVELS = {
     1: ('lift', 'lift and heads only, park detection from the heads\' Hall sensors'),
     2: ('row-switches', '+ row-down and row-up switches'),
     3: ('park-switches', '+ %s park switches' % HEADS_H),
-    4: ('base', '+ upper and lower row-lock servos (the Base build of tools/wiring)'),
+    4: ('base', '+ upper and lower row-lock servos'),
 }
 build_lines = []
 if 'firmware' in opts:
@@ -227,6 +308,8 @@ if any(not 0 <= a <= 180 for _, _, o, l in LOCKS for a in (o, l)):
 used = [('row-down switch', ROW_DOWN_SWITCH), ('row-up switch', ROW_UP_SWITCH)]
 used += [('H%d park switch' % n, p) for n, p in sorted(PARK_SWITCHES.items())]
 used += [('%s lock servo' % name, pin) for name, pin, _, _ in LOCKS]
+if WIPER_SERVO_PIN:
+    used += [('wiper servo', WIPER_SERVO_PIN), ('wiper parked switch', WIPER_PARK_PIN)]
 used += [('rack_lift.cfg', 'lift:gpio%d' % g) for g in (2, 3, 4, 5, 25)]
 seen = {}
 for what, pin in used:
@@ -281,8 +364,8 @@ HEADER = """\
 # - Park sensors: {park_note}
 # - Row locks: {lock_note}
 # - SR_SWITCHES lists the state of every switch and lock (wiring checks).
-# - No feeder modules, RFID, entangle detection, purge station or XYZ offsets for {row2_t} yet: their pre-extrude
-#   is skipped and the stock discard position refuses them (it is on the plate).
+# - {station_note}
+# - No feeder modules, RFID, entangle detection or XYZ offsets for {row2_t} yet.
 # - Filament for {row2_t} is loaded by hand: SR_LOAD_FILAMENT / SR_UNLOAD_FILAMENT TOOL={row2_nums}. In the
 #   AFC-Lite panel they are lanes {row2_lanes} (unit U1_2nd_Row, shown as "U1 2nd Row"), whose load/unload
 #   buttons run those macros.
@@ -334,10 +417,10 @@ y_idle_position: {y_idle}
 extruder_grab_dir: False
 horizontal_move_x: 11.5
 retract_x_dist: 1.5
-fast_move_speed: 400
-slow_move_speed: 60
-grab_speed: 10
-switch_accel: 5000
+fast_move_speed: {fast_move_speed}
+slow_move_speed: {slow_move_speed}
+grab_speed: {grab_speed}
+switch_accel: {switch_accel}
 insertion_buffer_dist: 5
 park_detector: extruder{n}
 fan: fan_generic e{n}_fan
@@ -416,6 +499,377 @@ report_interval: 0
 type_confirm_threshold: 2
 """
 
+WIPER_CONFIG = """\
+[servo sr_wiper]
+# Rear-right wiper/chute on Pico A. The current Fusion pose is the 0 deg work pose; the motor pulls the
+# station out of the print area by rotating to {park_angle} deg. The parked limit switch is the source of truth.
+pin: {servo_pin}
+maximum_servo_angle: 180
+minimum_pulse_width: {min_pulse}
+maximum_pulse_width: {max_pulse}
+initial_angle: {park_angle}
+
+[gcode_button sr_wiper_parked]
+# NO switch to GND on GP9. Closed / low = station outside the print area.
+pin: ^{park_pin}
+press_gcode:
+release_gcode:
+"""
+
+WIPER_MACROS = """\
+#################################################################
+###    Rear-right wiper and waste chute
+#################################################################
+[gcode_macro _SR_WIPER]
+# Current Fusion geometry in the working pose. STATE: -1 unknown, 0 parked, 1 working.
+# The nozzle purge point is on the chute, just outside the wiper; the four brush bounds enclose the wiper.
+variable_park_angle: {park_angle}
+variable_work_angle: {work_angle}
+variable_move_ms: {move_ms}
+variable_bed_drop: {bed_drop}
+variable_clear_x: {clear_x}
+variable_clear_y: {clear_y}
+variable_safe_x: {safe_x}
+variable_safe_y: {safe_y}
+variable_purge_x: {purge_x}
+variable_purge_y: {purge_y}
+variable_x_min: {x_min}
+variable_x_max: {x_max}
+variable_y_min: {y_min}
+variable_y_max: {y_max}
+variable_wipe_speed: {speed}
+variable_wipe_accel: {accel}
+variable_state: 0
+gcode:
+    {{% set parked = printer['gcode_button sr_wiper_parked'].state == 'PRESSED' %}}
+    {{action_respond_info("SR wiper: %s, parked switch %s" % (['unknown', 'parked', 'working'][printer['gcode_macro _SR_WIPER'].state + 1], 'closed' if parked else 'open'))}}
+
+[gcode_macro _SR_WIPER_MOVE]
+# Move only the servo. STATE=park|work. The switch must prove parked before deployment and after parking.
+gcode:
+    {{% set v = printer['gcode_macro _SR_WIPER'] %}}
+    {{% set work = params.STATE|default('')|lower in ['work', 'working', 'deploy', 'deployed'] %}}
+    {{% set want = 1 if work else 0 %}}
+    {{% if want and printer['gcode_button sr_wiper_parked'].state != 'PRESSED' and v.state == 0 %}}
+        _SR_FAIL MSG="SR wiper: parked switch open before deployment"
+    {{% endif %}}
+    {{% if v.state != want %}}
+        SET_SERVO SERVO=sr_wiper ANGLE={{v.work_angle if want else v.park_angle}}
+        G4 P{{v.move_ms}}
+        SET_SERVO SERVO=sr_wiper WIDTH=0
+    {{% endif %}}
+    {{% if want %}}
+        {{% if printer['gcode_button sr_wiper_parked'].state == 'PRESSED' %}}
+            SET_GCODE_VARIABLE MACRO=_SR_WIPER VARIABLE=state VALUE=-1
+            _SR_FAIL MSG="SR wiper: parked switch still closed after deployment"
+        {{% endif %}}
+        SET_GCODE_VARIABLE MACRO=_SR_WIPER VARIABLE=state VALUE=1
+    {{% else %}}
+        {{% if printer['gcode_button sr_wiper_parked'].state != 'PRESSED' %}}
+            SET_GCODE_VARIABLE MACRO=_SR_WIPER VARIABLE=state VALUE=-1
+            _SR_FAIL MSG="SR wiper: parked switch open after retraction"
+        {{% endif %}}
+        SET_GCODE_VARIABLE MACRO=_SR_WIPER VARIABLE=state VALUE=0
+    {{% endif %}}
+
+[gcode_macro _SR_WIPER_DEPLOY]
+# Drops the bed enough for the rotating assembly, clears the nozzle only if needed, deploys the station, then approaches.
+gcode:
+    {{% set v = printer['gcode_macro _SR_WIPER'] %}}
+    {{% if printer.toolhead.extruder not in printer['gcode_macro _SR_ROW'].row2 %}}
+        _SR_FAIL MSG="SR wiper: pick {row2_t} before using the station"
+    {{% endif %}}
+    {{% if 'x' not in printer.toolhead.homed_axes or 'y' not in printer.toolhead.homed_axes or 'z' not in printer.toolhead.homed_axes %}}
+        _SR_FAIL MSG="SR wiper: home XYZ before deploying the station"
+    {{% endif %}}
+    {{% if v.state != 1 %}}
+        _SR_BED_DROP DROP={{v.bed_drop}}
+        {{% set pos = printer.gcode_move.position %}}
+        {{% if pos.x > v.safe_x or pos.y > v.safe_y %}}
+            {{% set absolute = printer.gcode_move.absolute_coordinates %}}
+            G90
+            G0 X{{v.clear_x}} Y{{v.clear_y}} F{{v.wipe_speed}}
+            {{% if not absolute %}}G91{{% endif %}}
+        {{% endif %}}
+        # Deploy while the nozzle is still forward/left. The moving linkage has not swept over the bed yet.
+        _SR_WIPER_MOVE STATE=work
+        {{% set absolute = printer.gcode_move.absolute_coordinates %}}
+        G90
+        G0 X{{v.safe_x}} Y{{v.safe_y}} F{{v.wipe_speed}}
+        {{% if not absolute %}}G91{{% endif %}}
+    {{% endif %}}
+
+[gcode_macro _SR_WIPER_PARK]
+# Moves the nozzle clear, retracts the station, then restores the bed height kept for this visit.
+gcode:
+    {{% set v = printer['gcode_macro _SR_WIPER'] %}}
+    {{% if v.state != 0 %}}
+        {{% if 'x' not in printer.toolhead.homed_axes or 'y' not in printer.toolhead.homed_axes %}}
+            _SR_FAIL MSG="SR wiper: home XY or move the carriage clear before retracting an unknown station"
+        {{% endif %}}
+        {{% set absolute = printer.gcode_move.absolute_coordinates %}}
+        G90
+        G0 X{{v.safe_x}} Y{{v.safe_y}} F{{v.wipe_speed}}
+        {{% if not absolute %}}G91{{% endif %}}
+        _SR_WIPER_MOVE STATE=park
+    {{% endif %}}
+    _SR_BED_RESTORE
+
+[gcode_macro SR_WIPER]
+description: Move or set up the rear-right wiper: STATE=work|park, or ANGLE=<0..180>
+gcode:
+    {{% set v = printer['gcode_macro _SR_WIPER'] %}}
+    {{% if 'ANGLE' in params %}}
+        {{% set angle = params.ANGLE|float %}}
+        {{% if printer.print_stats.state in ['printing', 'paused'] %}}
+            _SR_FAIL MSG="SR wiper: not during a print"
+        {{% endif %}}
+        {{% if angle < 0 or angle > 180 %}}
+            _SR_FAIL MSG="SR wiper: ANGLE must be 0-180"
+        {{% endif %}}
+        SET_SERVO SERVO=sr_wiper ANGLE={{angle}}
+        G4 P{{v.move_ms}}
+        SET_SERVO SERVO=sr_wiper WIDTH=0
+        SET_GCODE_VARIABLE MACRO=_SR_WIPER VARIABLE=state VALUE=-1
+        _SR_SAY MSG="{{'SR wiper: test angle %.1f deg, state unknown; move the carriage clear before changing it' % angle}}"
+    {{% elif params.STATE|default('')|lower in ['work', 'working', 'deploy', 'deployed'] %}}
+        _SR_WIPER_DEPLOY
+    {{% elif params.STATE|default('')|lower in ['park', 'parked', 'retract', 'retracted'] %}}
+        _SR_WIPER_PARK
+    {{% else %}}
+        _SR_WIPER
+    {{% endif %}}
+
+[delayed_gcode _sr_wiper_start]
+# initial_angle parks the mechanism before this code runs. Remove holding torque after its move.
+initial_duration: 1
+gcode:
+    SET_SERVO SERVO=sr_wiper WIDTH=0
+    {{% if printer['gcode_button sr_wiper_parked'].state != 'PRESSED' %}}
+        RESPOND TYPE=error MSG="SR wiper: parked switch open after startup (check GP9 and 0 deg position)"
+    {{% endif %}}
+
+[gcode_macro INNER_CUTOFF_BASE_DISCARD]
+gcode:
+    {{% if printer.toolhead.extruder in printer['gcode_macro _SR_ROW'].row2 %}}
+        {{% set v = printer['gcode_macro _SR_WIPER'] %}}
+        {{% set accel = [params.ACCEL|default(v.wipe_accel)|int, v.wipe_accel]|min %}}
+        {{% set speed = [params.SPEED|default(v.wipe_speed)|int, v.wipe_speed]|min %}}
+        G90
+        M204 S{{accel}}
+        G0 X{{v.x_min}} Y{{(v.y_min + v.y_max) / 2}} F{{speed}}
+        G1 X{{v.x_max}} F{{speed}}
+        G1 X{{v.x_min}}
+        G1 X{{v.x_max}}
+        G0 X{{v.purge_x}} Y{{v.purge_y}}
+    {{% else %}}
+        {{% set accel = params.ACCEL|default(10000)|int %}}
+        {{% set speed = params.SPEED|default(5000)|int %}}
+        G91
+        M204 S{{accel}}
+        G1 F{{speed}}
+        G1 Y-1
+        {{% if printer.toolhead.extruder == 'extruder' %}}
+            G1 X-9.5
+            G1 X9.5
+            G1 X-9.5
+            G1 X9.5
+            G1 X-9.5
+            G1 X9.5
+        {{% else %}}
+            G1 X9.5
+            G1 X-9.5
+            G1 X9.5
+            G1 X-9.5
+            G1 X9.5
+            G1 X-9.5
+        {{% endif %}}
+        G1 Y1
+    {{% endif %}}
+
+[gcode_macro INNER_ROUGHLY_CLEAN_NOZZLE_BASE_DISCARD]
+gcode:
+    {{% if printer.toolhead.extruder in printer['gcode_macro _SR_ROW'].row2 %}}
+        {{% set v = printer['gcode_macro _SR_WIPER'] %}}
+        {{% set accel = [params.ACCEL|default(v.wipe_accel)|int, v.wipe_accel]|min %}}
+        {{% set speed = [params.SPEED|default(v.wipe_speed)|int, v.wipe_speed]|min %}}
+        {{% set y0 = v.y_min %}}
+        {{% set y1 = v.y_max %}}
+        G90
+        M204 S{{accel}}
+        G0 X{{v.x_min}} Y{{y0}} F{{speed}}
+        G1 X{{v.x_max}} Y{{y1}}
+        G1 X{{v.x_min}} Y{{y0}}
+        G1 X{{v.x_max}} Y{{y1}}
+        G1 X{{v.x_min}} Y{{y0}}
+        G1 X{{v.x_max}} Y{{y1}}
+        G0 X{{v.purge_x}} Y{{v.purge_y}}
+    {{% else %}}
+        {{% set accel = params.ACCEL|default(10000)|int %}}
+        {{% set speed = params.SPEED|default(10000)|int %}}
+        {{% set action = params.ACTION|default(4)|int %}}
+        G91
+        M204 S{{accel}}
+        G1 F{{speed}}
+        {{% if printer.toolhead.extruder == 'extruder' %}}
+            G1 Y10
+            {{% if action == 1 %}}
+                G1 X-1 Y15
+                G1 X-4 Y-10
+                G1 X5 Y-5
+            {{% elif action == 2 %}}
+                G1 X-5 Y10
+                G1 X1 Y5
+                G1 X4 Y-15
+            {{% elif action == 3 %}}
+                G1 X-1 Y15
+                G1 X-2 Y-15
+                G1 X-2 Y15
+                G1 X5 Y-15
+            {{% else %}}
+                G1 X-1 Y15
+                G1 Y-15
+                G1 X-1 Y15
+                G1 Y-15
+                G1 X-1 Y15
+                G1 Y-15
+                G1 X-1 Y15
+                G1 X-1 Y-8
+                G1 X5 Y-7
+            {{% endif %}}
+            G1 Y-10
+        {{% else %}}
+            G1 Y10
+            {{% if action == 1 %}}
+                G1 X1 Y15
+                G1 X4 Y-10
+                G1 X-5 Y-5
+            {{% elif action == 2 %}}
+                G1 X5 Y10
+                G1 X-1 Y5
+                G1 X-4 Y-15
+            {{% elif action == 3 %}}
+                G1 X1 Y15
+                G1 X2 Y-15
+                G1 X2 Y15
+                G1 X-5 Y-15
+            {{% else %}}
+                G1 X1 Y15
+                G1 Y-15
+                G1 X1 Y15
+                G1 Y-15
+                G1 X1 Y15
+                G1 Y-15
+                G1 X1 Y15
+                G1 X1 Y-8
+                G1 X-5 Y-7
+            {{% endif %}}
+            G1 Y-10
+        {{% endif %}}
+    {{% endif %}}
+
+[gcode_macro INNER_DISCARD_FILAMENT_BASE_DISCARD]
+variable_random_pos: 1
+gcode:
+    {{% if printer.toolhead.extruder in printer['gcode_macro _SR_ROW'].row2 %}}
+        {{% set v = printer['gcode_macro _SR_WIPER'] %}}
+        {{% set accel = [params.ACCEL|default(v.wipe_accel)|int, v.wipe_accel]|min %}}
+        {{% set speed = [params.SPEED|default(v.wipe_speed)|int, v.wipe_speed]|min %}}
+        G90
+        M204 S{{accel}}
+        G0 X{{v.purge_x - 1.5}} Y{{v.purge_y}} F{{speed}}
+        G1 X{{v.purge_x + 1.5}}
+        G1 X{{v.purge_x - 1.5}}
+        G1 X{{v.purge_x + 1.5}}
+        G0 X{{v.safe_x}} Y{{v.safe_y}}
+        _SR_WIPER_PARK
+    {{% else %}}
+        {{% set accel = params.ACCEL|default(10000)|int %}}
+        {{% set speed = params.SPEED|default(5000)|int %}}
+        {{% set random_position = random_pos % 6 %}}
+        {{% set discard_position = 5.5 + random_position * 0.5 %}}
+        G91
+        M204 S{{accel}}
+        G1 F{{speed}}
+        G1 Y-{{discard_position}}
+        {{% if printer.toolhead.extruder == 'extruder' %}}
+            G1 X-10
+            G1 X10
+            G1 X-10
+            G1 X10
+        {{% else %}}
+            G1 X10
+            G1 X-10
+            G1 X10
+            G1 X-10
+        {{% endif %}}
+        G1 Y{{discard_position}}
+        SET_GCODE_VARIABLE MACRO=INNER_DISCARD_FILAMENT_BASE_DISCARD VARIABLE=random_pos VALUE={{random_pos + 1}}
+    {{% endif %}}
+
+[gcode_macro ROUGHLY_CLEAN_NOZZLE]
+gcode:
+    {{% if printer.toolhead.extruder in printer['gcode_macro _SR_ROW'].row2 %}}
+        MOVE_TO_DISCARD_FILAMENT_POSITION
+        INNER_ROUGHLY_CLEAN_NOZZLE_BASE_DISCARD {{rawparams}}
+        _SR_WIPER_PARK
+    {{% else %}}
+        MOVE_TO_DISCARD_FILAMENT_POSITION
+        INNER_ROUGHLY_CLEAN_NOZZLE_BASE_DISCARD {{rawparams}}
+    {{% endif %}}
+
+[gcode_macro SR_PRIME]
+description: Prime an extra tool at the wiper station: TOOL={row2_range} [TEMP] [LENGTH] [SPEED] [SOFT]
+gcode:
+    {{% set tool = params.TOOL|default(-1)|int %}}
+    {{% set types = printer.print_task_config.filament_type %}}
+    {{% set material = (types[tool] if tool >= 0 and tool < types|length else 'NONE')|upper %}}
+    {{% set temp = params.TEMP|default(0)|int %}}
+    {{% if tool < 4 or tool >= printer['gcode_macro _SR_ROW'].tools|length %}}
+        _SR_FAIL MSG="SR prime: TOOL must be {row2_range}"
+    {{% endif %}}
+    {{% if temp == 0 %}}
+        {{% set temp = printer['gcode_macro _SR_FILAMENT_PREPARE'].material_temps.get(material, 220) %}}
+    {{% endif %}}
+    _SR_FILAMENT_PREPARE TOOL={{tool}} TEMP={{temp}}
+    INNER_PREEXTRUDE_FILAMENT TEMP={{temp}} LENGTH={{params.LENGTH|default(20)}} SPEED={{params.SPEED|default(360)}} SOFT={{params.SOFT|default(0)}}
+
+[gcode_macro SR_WIPE]
+description: Wipe an extra tool at the rear-right station: TOOL={row2_range} optional
+gcode:
+    {{% if 'TOOL' in params %}}
+        {{% set tool = params.TOOL|int %}}
+        {{% if tool < 4 or tool >= printer['gcode_macro _SR_ROW'].tools|length %}}
+            _SR_FAIL MSG="SR wipe: TOOL must be {row2_range}"
+        {{% endif %}}
+        T{{tool}} A0
+    {{% endif %}}
+    {{% if printer.toolhead.extruder not in printer['gcode_macro _SR_ROW'].row2 %}}
+        _SR_FAIL MSG="SR wipe: pick {row2_t} first or pass TOOL={row2_range}"
+    {{% endif %}}
+    ROUGHLY_CLEAN_NOZZLE {{rawparams}}
+    _SR_WIPER_PARK
+"""
+
+WIPER_TOOL_MACROS = """
+[gcode_macro SR_PRIME_T{n}]
+description: Prime T{n} at the rear-right wiper station
+gcode:
+    SR_PRIME TOOL={n} {{rawparams}}
+
+[gcode_macro SR_WIPE_T{n}]
+description: Wipe T{n} at the rear-right wiper station
+gcode:
+    SR_WIPE TOOL={n} {{rawparams}}
+
+[gcode_macro SR_FLOW_CALIBRATE_T{n}]
+description: Flow-calibrate T{n}, then clean it at the rear-right wiper station
+gcode:
+    T{n} A0
+    FLOW_CALIBRATE {{rawparams}}
+    _SR_WIPER_PARK
+"""
+
 GUARDS = """
 #################################################################
 ###    Second-row state, lift moves and tool changes
@@ -484,6 +938,7 @@ gcode:
 gcode:
     {{% set v = printer['gcode_macro _SR_ROW'] %}}
     {{% set check = params.CHECK|default(0)|int %}}
+    {{% set drop = params.DROP|default(v.bed_drop)|float %}}
     {{% set pos = printer.gcode_move.position %}}
     {{% set oy = pos.y - printer.gcode_move.gcode_position.y %}}
     {{% set front = params.FRONT|default(0)|int and pos.y > v.row2_front_y %}}
@@ -493,10 +948,10 @@ gcode:
     {{% if v.restore_z is none %}}
         {{% set oz = pos.z - printer.gcode_move.gcode_position.z %}}
         {{% set zmax = printer.toolhead.axis_maximum.z %}}
-        {{% set target = pos.z + v.bed_drop %}}
+        {{% set target = pos.z + drop %}}
         {{% if target > zmax %}}
             {{% if printer.print_stats.state in ['printing', 'paused'] %}}
-                _SR_FAIL MSG="{{'SR: bed cannot drop %.1f mm below Z %.1f: part too tall for row 2' % (v.bed_drop, pos.z)}}" HINT="{{'SR: the bed cannot drop %.1f mm below Z %.1f (max %.1f): the part may be too tall for a second-row change' % (v.bed_drop, pos.z, zmax)}}"
+                _SR_FAIL MSG="{{'SR: bed cannot drop %.1f mm below Z %.1f: part too tall for row 2' % (drop, pos.z)}}" HINT="{{'SR: the bed cannot drop %.1f mm below Z %.1f (max %.1f): the part may be too tall for a second-row change' % (drop, pos.z, zmax)}}"
             {{% endif %}}
             {{% set target = zmax %}}
         {{% endif %}}
@@ -675,10 +1130,9 @@ gcode:
     RESPOND MSG="SR_TOOL_CYCLE: done, {{count}} x {{tools|length}} tool changes"
 
 [gcode_macro _SR_FILAMENT_PREPARE]
-# Load/unload helper for {row2_t}, which have no feeder and no purge station: home if needed, pick the head,
-# bed down to Z >= 50 and the carriage to the front middle, so the purge falls onto the front of the plate
-# (away from the rear strip under the raised row), then heat. TEMP=0 (or none): from the tool's material as
-# set in the filament settings (AFC panel, SET_MATERIAL), 220 if unknown.
+# Load/unload helper for {row2_t}, which have no feeder: home if needed, pick the head, move to the
+# configured purge point (or the front of the plate in a station-free build), then heat. TEMP=0 (or none):
+# from the tool's material as set in the filament settings (AFC panel, SET_MATERIAL), 220 if unknown.
 variable_material_temps: {{'PLA': 220, 'PETG': 240, 'ABS': 255, 'ASA': 260, 'TPU': 230, 'PA': 270, 'PC': 270}}
 gcode:
     {{% set v = printer['gcode_macro _SR_ROW'] %}}
@@ -703,21 +1157,14 @@ gcode:
         G28
     {{% endif %}}
     T{{tool}} A0
-    SAVE_GCODE_STATE NAME=_sr_filament
-    G90
-    {{% if printer.gcode_move.gcode_position.z < 50 %}}
-        G0 Z50 F600
-    {{% endif %}}
-    G0 X135 Y20 F12000
-    RESTORE_GCODE_STATE NAME=_sr_filament
+{filament_position}
     M400
     M109 S{{temp}}
 
 [gcode_macro SR_LOAD_FILAMENT]
-description: Load filament into {row2_t} by hand: TOOL={row2_nums} [TEMP] LENGTH=80 SPEED=150 (mm/min). Picks the head, heats it at the front (TEMP from the set material by default), then turns the extruder slowly while you push the filament in.
+description: Load filament into {row2_t} by hand: TOOL={row2_nums} [TEMP] LENGTH=80 SPEED=150 (mm/min). Picks the head, heats it at the purge location (TEMP from the set material by default), then turns the extruder slowly while you push the filament in.
 # The extruder turns LENGTH mm at SPEED: push the filament into the head's inlet until the gears pull it in;
-# the rest purges onto the plate. The head stays on the carriage: take the purged strand off the nozzle,
-# then park it (PARK_EXTRUDER) or pick another tool.
+# purge is caught by the wiper station when fitted. Then park it (PARK_EXTRUDER) or pick another tool.
 gcode:
     {{% set tool = params.TOOL|default(-1)|int %}}
     {{% set temp = params.TEMP|default(0)|int %}}
@@ -735,11 +1182,12 @@ gcode:
     M104 S0
     M106 S255
     G4 P5000
+{load_cleanup}
     M107
-    RESPOND MSG="SR: T{{tool}} loaded. Take the purged strand off the nozzle, then PARK_EXTRUDER or pick another tool."
+    RESPOND MSG="SR: T{{tool}} loaded, purged into the wiper chute and cleaned. PARK_EXTRUDER or pick another tool."
 
 [gcode_macro SR_UNLOAD_FILAMENT]
-description: Unload filament from {row2_t} by hand: TOOL={row2_nums} [TEMP] EXTRA=30. Picks the head, heats it at the front (TEMP from the set material by default), forms the tip and retracts (stock sequence), then you pull the filament out.
+description: Unload filament from {row2_t} by hand: TOOL={row2_nums} [TEMP] EXTRA=30. Picks the head, heats it at the purge location (TEMP from the set material by default), forms the tip and retracts (stock sequence), then you pull the filament out.
 # The stock CONTROL_RETRACT_ACTION purges a little and retracts about 70 mm with tip forming; EXTRA mm more
 # retraction then clears the head's gears. The stock unload uses the feeder to pull it back: here it's by hand.
 gcode:
@@ -757,11 +1205,12 @@ gcode:
     M104 S0
     M106 S255
     G4 P5000
+{unload_cleanup}
     M107
-    RESPOND MSG="SR: T{{tool}} unloaded: pull the filament out of the head's inlet. Take any purge off the nozzle, then PARK_EXTRUDER or pick another tool."
+    RESPOND MSG="SR: T{{tool}} unloaded and the nozzle cleaned. Pull the filament out of the head's inlet, then PARK_EXTRUDER or pick another tool."
 
 [gcode_macro SR_XYZ_CALIBRATE]
-description: XYZ offset calibration of all {n_tools} heads in one session, build plate removed. CLEAN=1 purges and wipes T0-T3 at their stations first ({row2_t} have none: their nozzles must be clean). TEMP=140 BED=55
+description: XYZ offset calibration of all {n_tools} heads in one session, build plate removed. CLEAN=1 purges and wipes heads at fitted stations first; station-free heads must be clean manually. TEMP=140 BED=55
 # The stock steps of XYZ_OFFSET_CALIBRATE_ALL, for {all_t}: each head is picked (the row moves for {row2_t}), heated to
 # TEMP and probed in the bed's calibration hole (X 13, Y 234.5, xyz_offset_calibration.cfg). The results are saved
 # together, so every offset has the same reference (XY: centre of all heads, Z: T0); if any head fails, nothing is
@@ -794,6 +1243,7 @@ gcode:
             _EXTRUDER_OFFSET_ACTION_AUTO_CLEAN_T{{n}} NOZZLE_DIAMETER={{printer[v.tools[n]].nozzle_diameter}} SOFT={{1 if ptc.filament_soft[n] else 0}}
             M104 T{{n}} A0 S{{temp}}
         {{% endfor %}}
+{xyz_wiper_cleanup}
     {{% endif %}}
     M190 S{{bed}}
     {{% for n in range(v.tools|length) %}}
@@ -865,6 +1315,7 @@ gcode:
 [gcode_macro _PRINT_START_SR_ROW_UP]
 # PRINT_START runs every _PRINT_START_* macro, before the start G-code homes: the row has to be up for that
 gcode:
+{before_change}
     SET_GCODE_VARIABLE MACRO=_SR_ROW VARIABLE=restore_z VALUE=None
     _SR_ROW_MOVE DOWN=0
 
@@ -874,6 +1325,7 @@ gcode:
 # print start picks tools (first tool, SM_PRINT_CHECK_SWITCH_EXTRUDER) before it homes Z: home first, with the
 # current head still on the carriage, then plan the change (_SR_PREPARE_RUN reads the state after homing).
 gcode:
+{before_change}
     {{% set v = printer['gcode_macro _SR_ROW'] %}}
     {{% set tool = params.TOOL|int %}}
     {{% set target = v.tools[tool] if tool < v.tools|length else '' %}}
@@ -949,6 +1401,7 @@ gcode:
 # G928 is the original (a letter+number command can only be renamed to another letter+number command).
 rename_existing: G928
 gcode:
+{before_change}
     {{% set v = printer['gcode_macro _SR_ROW'] %}}
     {{% set home_z = 'Z' in params or ('X' not in params and 'Y' not in params) %}}
     {{% set ns = namespace(parked=True) %}}
@@ -980,35 +1433,20 @@ gcode:
     G928 Y
 
 #################################################################
-###    Print-path stand-ins for {row2_t} (no feeder, start line or purge station)
+###    Print-path stand-ins for {row2_t} (no feeder or stock start line)
 #################################################################
 [gcode_macro SM_PRINT_PREEXTRUDE_FILAMENT]
-# First use of a tool in a print: the stock pre-extrude purges at the tool's discard position, which for
-# {row2_t} is on the plate. Skipped for them; the prime tower purges instead.
+# First use of a tool in a print. The rear-right station makes the stock flow-controlled pre-extrude valid for
+# {row2_t}; without the station the old safe skip remains.
 rename_existing: _SR_SM_PRINT_PREEXTRUDE_FILAMENT_BASE
 gcode:
-    {{% set v = printer['gcode_macro _SR_ROW'] %}}
-    {{% set index = params.INDEX|default(-1)|int %}}
-    {{% set map = printer.print_task_config.extruder_map_table %}}
-    {{% set phys = map[index] if index >= 0 and index < map|length else -1 %}}
-    {{% if phys >= 0 and phys < v.tools|length and v.tools[phys] in v.row2 %}}
-        {{action_respond_info("SR: no purge station for %s, pre-extrude skipped" % v.tools[phys])}}
-    {{% else %}}
-        _SR_SM_PRINT_PREEXTRUDE_FILAMENT_BASE {{rawparams}}
-    {{% endif %}}
+{preextrude_logic}
 
 [gcode_macro MOVE_TO_DISCARD_FILAMENT_POSITION]
 # Same section as the stock macro in fluidd.cfg, so this gcode replaces it (extended/klipper/ loads later).
-# Refuses {row2_t}, whose discard position is on the plate; otherwise the stock body.
+# {station_move_note}
 gcode:
-    {{% if printer.toolhead.extruder in printer['gcode_macro _SR_ROW'].row2 %}}
-        _SR_FAIL MSG="{{'SR: %s has no purge station: map the first filament to T0-T3' % printer.toolhead.extruder}}" HINT="{{'SR: %s has no purge station (its stock discard position is on the plate). At a print start this means the first tool is in the second row: map the first-used filament to T0-T3.' % printer.toolhead.extruder}}"
-    {{% endif %}}
-    {{% if printer.toolhead.extruder == 'extruder' %}}
-        MOVE_TO_XY_IDLE_POSITION_EXTRUDER X_OFFSET=3.5 Y_OFFSET=50.5 {{rawparams}}
-    {{% else %}}
-        MOVE_TO_XY_IDLE_POSITION_EXTRUDER X_OFFSET=-1.5 Y_OFFSET=50.5 {{rawparams}}
-    {{% endif %}}
+{discard_logic}
 """
 
 START_LINE_STUB = """
@@ -1287,6 +1725,78 @@ if LOCKS:
 else:
     lock_note = 'none fitted (wiring level 4).'
 
+if WIPER_FITTED:
+    station_note = ('Rear-right servo wiper/chute: Pico A GP8, 0 deg working / 90 deg parked, parked switch GP9. '
+                    '%s priming, flow calibration and wiping use it instead of purging on the plate.' % ROW2_T)
+    station_move_note = '%s deploy the rear-right station at a fixed purge point; stock heads keep the stock body.' % ROW2_T
+    before_change = '    _SR_WIPER_PARK\n'
+    filament_position = '    MOVE_TO_DISCARD_FILAMENT_POSITION\n'
+    load_cleanup = '    INNER_CUTOFF_BASE_DISCARD\n    INNER_ROUGHLY_CLEAN_NOZZLE_BASE_DISCARD ACTION=4\n    INNER_DISCARD_FILAMENT_BASE_DISCARD\n'
+    unload_cleanup = '    INNER_CUTOFF_BASE_DISCARD\n    INNER_ROUGHLY_CLEAN_NOZZLE_BASE_DISCARD ACTION=3\n    INNER_DISCARD_FILAMENT_BASE_DISCARD\n'
+    preextrude_logic = '    _SR_SM_PRINT_PREEXTRUDE_FILAMENT_BASE {rawparams}\n'
+    xyz_wiper_cleanup = """\
+        {% for n in range(4, v.tools|length) %}
+            {% set heat = material_temps.get(ptc.filament_type[n]|upper, 220) %}
+            RESPOND MSG="SR_XYZ_CALIBRATE: cleaning T{n} at {heat} with the rear wiper"
+            T{n} A0
+            INNER_PREEXTRUDE_FILAMENT TEMP={heat} LENGTH=20 SPEED=360
+            M104 T{n} A0 S{temp}
+        {% endfor %}
+"""
+    discard_logic = """\
+    {% if printer.toolhead.extruder in printer['gcode_macro _SR_ROW'].row2 %}
+        {% set v = printer['gcode_macro _SR_WIPER'] %}
+        {% set speed = params.SPEED|default(v.wipe_speed)|int %}
+        {% set absolute = printer.gcode_move.absolute_coordinates %}
+        _SR_WIPER_DEPLOY
+        G90
+        M204 S{params.ACCEL|default(v.wipe_accel)|int}
+        G0 X{v.purge_x} Y{v.purge_y} F{speed}
+        {% if not absolute %}G91{% endif %}
+    {% elif printer.toolhead.extruder == 'extruder' %}
+        MOVE_TO_XY_IDLE_POSITION_EXTRUDER X_OFFSET=3.5 Y_OFFSET=50.5 {rawparams}
+    {% else %}
+        MOVE_TO_XY_IDLE_POSITION_EXTRUDER X_OFFSET=-1.5 Y_OFFSET=50.5 {rawparams}
+    {% endif %}
+"""
+else:
+    station_note = ('No purge station fitted for %s: their pre-extrude is skipped and MOVE_TO_DISCARD refuses '
+                    'the on-plate stock position.' % ROW2_T)
+    station_move_note = 'Refuses %s, whose stock discard position is on the plate; stock heads keep the stock body.' % ROW2_T
+    before_change = ''
+    filament_position = """\
+    SAVE_GCODE_STATE NAME=_sr_filament
+    G90
+    {% if printer.gcode_move.gcode_position.z < 50 %}
+        G0 Z50 F600
+    {% endif %}
+    G0 X135 Y20 F12000
+    RESTORE_GCODE_STATE NAME=_sr_filament
+"""
+    load_cleanup = ''
+    unload_cleanup = ''
+    preextrude_logic = """\
+    {% set v = printer['gcode_macro _SR_ROW'] %}
+    {% set index = params.INDEX|default(-1)|int %}
+    {% set map = printer.print_task_config.extruder_map_table %}
+    {% set phys = map[index] if index >= 0 and index < map|length else -1 %}
+    {% if phys >= 0 and phys < v.tools|length and v.tools[phys] in v.row2 %}
+        {action_respond_info("SR: no purge station for %s, pre-extrude skipped" % v.tools[phys])}
+    {% else %}
+        _SR_SM_PRINT_PREEXTRUDE_FILAMENT_BASE {rawparams}
+    {% endif %}
+"""
+    xyz_wiper_cleanup = ''
+    discard_logic = """\
+    {% if printer.toolhead.extruder in printer['gcode_macro _SR_ROW'].row2 %}
+        _SR_FAIL MSG="SR: selected extra head has no purge station: map the first filament to T0-T3"
+    {% elif printer.toolhead.extruder == 'extruder' %}
+        MOVE_TO_XY_IDLE_POSITION_EXTRUDER X_OFFSET=3.5 Y_OFFSET=50.5 {rawparams}
+    {% else %}
+        MOVE_TO_XY_IDLE_POSITION_EXTRUDER X_OFFSET=-1.5 Y_OFFSET=50.5 {rawparams}
+    {% endif %}
+"""
+
 patch = 'the second-row mod patch'
 if 'head-fw-file' in opts:
     patch = 'built into the second-row firmware image'
@@ -1302,14 +1812,18 @@ NAMES = dict(
     heaters=', '.join(['extruder'] + ['extruder%d' % n for n in range(1, N_TOOLS)]),
     mcus=''.join('[mcu e%d]\nserial: /dev/serial/by-id/usb-Klipper_stm32f105xc-%s_%s-if00\n\n' % (n, HEAD_FW, chip)
                  for n, chip, _, _ in TOOLS))
-out = [HEADER.format(row_note=row_note, park_note=park_note, lock_note=lock_note, patch=patch,
+out = [HEADER.format(row_note=row_note, park_note=park_note, lock_note=lock_note, station_note=station_note,
+                     patch=patch,
                      build_line=build_line, **NAMES)]
 for n, _, park, _ in TOOLS:
     if n in PARK_SWITCHES:
         park_detector = PARK_SWITCH.format(n=n, pin=PARK_SWITCHES[n])
     else:
         park_detector = PARK_HALL.format(n=n)
-    out.append(TOOL_TEMPLATE.format(n=n, park=park, y_idle=ROW2_FRONT_Y, park_detector=park_detector))
+    out.append(TOOL_TEMPLATE.format(
+        n=n, park=park, y_idle=ROW2_FRONT_Y, park_detector=park_detector,
+        fast_move_speed=ROW2_FAST_MOVE_SPEED, slow_move_speed=ROW2_SLOW_MOVE_SPEED,
+        grab_speed=ROW2_GRAB_SPEED, switch_accel=ROW2_SWITCH_ACCEL))
 afc_lanes = ''.join(AFC_LANE.format(n=n) for n, _, _, _ in TOOLS)
 verify = dict(verify_moved_down='', verify_down='', verify_moved_up='')
 in_place_up = ''
@@ -1329,7 +1843,24 @@ out.append(GUARDS.format(bed_drop=BED_DROP, bed_speed=BED_SPEED, front_y=ROW2_FR
                          up_turns=UP_TURNS, raise_speed=RAISE_SPEED, lower_speed=LOWER_SPEED,
                          raise_accel=RAISE_ACCEL, lower_accel=LOWER_ACCEL, raise_settle_ms=RAISE_SETTLE_MS,
                          lower_settle_ms=LOWER_SETTLE_MS, restore_at=RESTORE_AT, afc_lanes=afc_lanes,
-                         in_place_up=in_place_up, **verify, **locks, **NAMES))
+                         in_place_up=in_place_up, filament_position=filament_position, load_cleanup=load_cleanup,
+                         unload_cleanup=unload_cleanup, before_change=before_change,
+                         preextrude_logic=preextrude_logic, xyz_wiper_cleanup=xyz_wiper_cleanup,
+                         discard_logic=discard_logic,
+                         station_move_note=station_move_note, **verify, **locks, **NAMES))
+if WIPER_FITTED:
+    out.append(WIPER_CONFIG.format(
+        servo_pin=WIPER_SERVO_PIN, park_pin=WIPER_PARK_PIN, park_angle=WIPER_PARK_ANGLE,
+        min_pulse=SERVO_MIN_PULSE, max_pulse=SERVO_MAX_PULSE))
+    out.append(WIPER_MACROS.format(
+        park_angle=WIPER_PARK_ANGLE, work_angle=WIPER_WORK_ANGLE, move_ms=WIPER_MOVE_MS,
+        bed_drop=WIPER_BED_DROP, clear_x=WIPER_CLEAR_X, clear_y=WIPER_CLEAR_Y,
+        safe_x=WIPER_SAFE_X, safe_y=WIPER_SAFE_Y, purge_x=WIPER_PURGE_X,
+        purge_y=WIPER_PURGE_Y, x_min=WIPER_X_MIN, x_max=WIPER_X_MAX, y_min=WIPER_Y_MIN,
+        y_max=WIPER_Y_MAX, speed=WIPER_SPEED, accel=WIPER_ACCEL, row2_t=ROW2_T,
+        row2_range=ROW2_RANGE))
+    for n, _, _, _ in TOOLS:
+        out.append(WIPER_TOOL_MACROS.format(n=n))
 if row_switches:
     out.append(ROW_VERIFY.format(checks=(DOWN_CHECK if ROW_DOWN_SWITCH else '') + (UP_CHECK if ROW_UP_SWITCH else '')))
     if ROW_DOWN_SWITCH:
@@ -1370,6 +1901,12 @@ for n, _, _, _ in TOOLS:
 for name, pin, _, _ in LOCKS:
     lines.append("'%s lock (%s): %%s' %% ['unknown', 'open', 'locked'][printer['gcode_macro _SR_LOCK'].state_%s + 1]"
                  % (name, pin, name))
+if WIPER_FITTED:
+    lines.append("'wiper (%s, %s): %%s, state %%d, parked switch %%s' %% "
+                 "('working' if printer['gcode_macro _SR_WIPER'].state == 1 else 'parked' if "
+                 "printer['gcode_macro _SR_WIPER'].state == 0 else 'unknown', "
+                 "printer['gcode_macro _SR_WIPER'].state, "
+                 "printer['gcode_button sr_wiper_parked'].state)" % (WIPER_SERVO_PIN, WIPER_PARK_PIN))
 out.append(SR_SWITCHES.format(lines=''.join('    {%% set lines = lines + [%s] %%}\n' % l for l in lines)))
 for n, _, _, _ in TOOLS:
     out.append(START_LINE_STUB.format(n=n))

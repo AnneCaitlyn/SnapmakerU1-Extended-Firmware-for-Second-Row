@@ -1,0 +1,25 @@
+--- a/21_settings_tweaks_max_speed.yaml
++++ b/21_settings_tweaks_max_speed.yaml
+@@ -44,6 +44,7 @@
+                 fi
+                 cp -v /usr/local/share/firmware-config/tweaks/klipper/max_speed_balanced.cfg /oem/printer_data/config/extended/klipper/10_max_speed.cfg &&
+                 echo "Max Speed (Balanced) enabled. Restarting Klipper..." &&
++                /usr/local/bin/second-row-config boot &&
+                 /etc/init.d/S60klipper restart
+           aggressive:
+             label: Aggressive
+@@ -62,6 +63,7 @@
+                 fi
+                 cp -v /usr/local/share/firmware-config/tweaks/klipper/max_speed_aggressive.cfg /oem/printer_data/config/extended/klipper/10_max_speed.cfg &&
+                 echo "Max Speed (Aggressive) enabled. Restarting Klipper..." &&
++                /usr/local/bin/second-row-config boot &&
+                 /etc/init.d/S60klipper restart
+           disabled:
+             label: Disabled
+@@ -71,5 +73,6 @@
+               - |
+                 rm -vf /oem/printer_data/config/extended/klipper/10_max_speed.cfg &&
+                 echo "Max Speed disabled. Restarting Klipper..." &&
++                /usr/local/bin/second-row-config boot &&
+                 /etc/init.d/S60klipper restart
+         default: disabled

@@ -8,8 +8,8 @@
 #            configs and link them
 #   disable  level 0: remove the links, so Klipper runs with the 4 stock heads
 #   status   disabled, or level1 ... level4 (the Firmware Config page reads it)
-#   boot     at every start (S58second-row, between S49extended-config and Klipper): generate and link again,
-#            /run is empty after a reboot.
+#   boot     at every start (S58second-row, between S49extended-config and Klipper) and after a Max Speed change:
+#            generate and link again, using the active PAXX 10_max_speed.cfg when present.
 # boot and level also move files with justinh-rahb's [phase_calibrate] (2.0.0-phase firmware) out of
 # extended/klipper: Klipper on 2.2.0 doesn't start with them.
 # level and disable move earlier regular copies of second_row_tools.cfg and rack_lift.cfg to extended/second_row_backup.
@@ -27,6 +27,7 @@ BACKUP = CONFIG + '/extended/second_row_backup'
 GEN = P + '/run/second-row'
 VERSION_FILE = P + '/home/lava/firmware_MCU/VERSION'
 DEV = P + '/dev/serial'
+PAXX_SPEED_CONFIG = KLIPPER_DIR + '/10_max_speed.cfg'
 FILES = ('second_row_tools.cfg', 'rack_lift.cfg')
 LEVELS = {1: 'lift only', 2: '+ row switches', 3: '+ park switches', 4: '+ row-lock servos'}
 
@@ -84,6 +85,8 @@ def generate(level):
     cmd = [sys.executable, '-I', SHARE + '/make_second_row_tools_cfg.py', '--settings=' + SETTINGS,
            '--level=%d' % level, '--head-fw-file=' + VERSION_FILE, '--rack-lift-template=' + SHARE + '/rack_lift.cfg',
            '--rack-lift=' + new + '/rack_lift.cfg', new + '/second_row_tools.cfg']
+    if os.path.isfile(PAXX_SPEED_CONFIG):
+        cmd.insert(-1, '--toolchange-speed-config=' + PAXX_SPEED_CONFIG)
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     if r.returncode:
         shutil.rmtree(new, ignore_errors=True)

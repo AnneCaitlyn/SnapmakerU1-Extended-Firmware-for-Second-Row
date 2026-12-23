@@ -16,11 +16,20 @@ wiring level under **Second row toolheads (T4-T7)**.
 - `11-patch-klipper/`: changes the PAXX 12 2.2.0 Klipper host tree from the
   fixed 4-tool assumptions to the configured physical-tool count.
 - `50-feature-second-row/`: generates the `T4`-`T7` and rack-lift Klipper
-  configs at boot, exposes the settings in Firmware Config, and stores the
-  lift Pico firmware in the image.
+  configs at boot, exposes the settings in Firmware Config, stores the lift
+  Pico firmware in the image, and adds priming, flow calibration, and wiping
+  macros for the rear-right station.
+- `12-feature-max-speed/`: regenerates the second-row tool-change config after
+  Firmware Config changes the PAXX Max Speed tier.
 
 The mod does not add heads to the stock touchscreen, Snapmaker apps, or
 HelixScreen. Klipper and the web UIs can use the configured extra tools.
+The mod also restarts HelixScreen when it misses printer discovery after
+Klipper starts.
+
+Build artifacts use `extended-second-row` in place of the `extended-secondrow`
+profile name. Additional mods follow it, for example
+`U1_extended-second-row-afc_<version>_upgrade.bin`.
 
 ## Lift firmware
 
