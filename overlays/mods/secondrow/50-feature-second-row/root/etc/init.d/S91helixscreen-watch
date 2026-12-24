@@ -1,0 +1,27 @@
+#!/bin/sh
+# Restarts HelixScreen when it puts off its printer discovery at a Klipper start (see
+# /usr/local/bin/helixscreen-discovery-watch). Runs after S90lmd, which starts the touchscreen UI.
+
+PIDFILE=/run/helixscreen-discovery-watch.pid
+DAEMON=/usr/local/bin/helixscreen-discovery-watch
+
+case "$1" in
+    start)
+        echo "Starting the HelixScreen discovery watch..."
+        start-stop-daemon -S -b -m -p $PIDFILE -x /usr/bin/python3 -- $DAEMON
+        ;;
+    stop)
+        start-stop-daemon -K -p $PIDFILE 2>/dev/null
+        rm -f $PIDFILE
+        ;;
+    restart|reload)
+        "$0" stop
+        "$0" start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+        ;;
+esac
+
+exit 0

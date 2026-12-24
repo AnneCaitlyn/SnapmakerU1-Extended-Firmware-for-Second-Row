@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+# Restarts HelixScreen when it has put off its printer discovery at a Klipper start and not run it afterwards.
+# Started by S91helixscreen-watch.
+#
+# HelixScreen 1.0.6 and 1.1.3 on this firmware: on "Klipper ready" it asks for the state at once, still gets
+# "startup" while Moonraker finishes its own start (about a second), logs "Suppressing deferred discovery" and
+# never runs the discovery once the state is ready. The screen then shows no tools or temperatures, and buttons
+# such as the light do nothing. Restarting HelixScreen with Klipper ready fixes it: lmd starts it again, and its
+# start-up discovery sees "ready".
+#
+# This follows the syslog. A HelixScreen process that logged "Suppressing deferred discovery" and no "Printer
+# discovery complete" within WAIT seconds, while Moonraker reports Klipper ready, gets SIGTERM (lmd respawns it).
+# At most MAX_RESTARTS per WINDOW seconds, so a HelixScreen that never gets going isn't restarted in a loop.
+import json, os, re, subprocess, sys, time, urllib.request
+
+LOG = os.environ.get('HELIX_WATCH_LOG', '/oem/printer_data/logs/syslog')
+MOONRAKER = os.environ.get('HELIX_WATCH_MOONRAKER', 'http://127.0.0.1:7125')
+GUI_EXE = os.environ.get('HELIX_WATCH_GUI_EXE', '/usr/bin/gui')  # tests only
+WAIT = 10
+MAX_RESTARTS = 3
+WINDOW = 600
+LINE = re.compile(r'helix-screen\[(\d+)\]: .*?(Suppressing deferred discovery|Printer discovery complete)')
+
+
+def log(msg):
+    subprocess.run(['logger', '-t', 'helixscreen-watch', msg], check=False)
+
+
+def klippy_ready():
+    try:
+        with urllib.request.urlopen(MOONRAKER + '/server/info', timeout=3) as r:
+            return json.load(r)['result'].get('klippy_state') == 'ready'
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def is_helixscreen(pid):
+    try:
+        return os.readlink('/proc/%d/exe' % pid) == GUI_EXE
+    except OSError:
+        return False
+
+
+def follow(path):
+    """Yields new lines of path, reopening it after a rotation; None about once a second when there are none."""
+    f, ino = None, None
+    while True:
+        if f is None:
+            try:
+                f = open(path, errors='replace')
+                ino = os.fstat(f.fileno()).st_ino
+                f.seek(0, os.SEEK_END)
+            except OSError:
+                f = None
+                time.sleep(1)
+                yield None
+                continue
+        line = f.readline()
+        if line:
+            yield line
+            continue
+        try:
+            st = os.stat(path)
+            if st.st_ino != ino or st.st_size < f.tell():
+                f.close()
+                f = None
+                continue
+        except OSError:
+            pass
+        time.sleep(1)
+        yield None
+
+
+def main():
+    pending = {}  # pid -> time its discovery was put off
+    restarts = []
+    log('watching %s for HelixScreen discovery put off at a Klipper start' % LOG)
+    for line in follow(LOG):
+        if line:
+            m = LINE.search(line)
+            if m:
+                pid = int(m.group(1))
+                if m.group(2).startswith('Suppressing'):
+                    pending.setdefault(pid, time.monotonic())
+                else:
+                    pending.pop(pid, None)
+            continue
+        now = time.monotonic()
+        for pid, since in list(pending.items()):
+            if now - since < WAIT:
+                continue
+            if not is_helixscreen(pid):
+                pending.pop(pid)
+                continue
+            if not klippy_ready():
+                continue
+            restarts = [t for t in restarts if now - t < WINDOW]
+            pending.pop(pid)
+            if len(restarts) >= MAX_RESTARTS:
+                log('HelixScreen (pid %d) put off its discovery again; %d restarts in %d s already, leaving it'
+                    % (pid, len(restarts), WINDOW))
+                continue
+            restarts.append(now)
+            log('HelixScreen (pid %d) put off its printer discovery and Klipper is ready: restarting it' % pid)
+            try:
+                os.kill(pid, 15)
+            except OSError as e:
+                log('restart failed: %s' % e)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

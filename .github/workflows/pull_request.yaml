@@ -102,7 +102,8 @@ jobs:
     - name: Build rolling profiles
       run: |
         for profile in $(sed -e 's/#.*//' -e '/^\s*$/d' .github/rolling-profiles.txt); do
-          ./dev.sh make build PROFILE=$profile OUTPUT_FILE=U1_${profile}_${{ env.GIT_VERSION }}-${{ env.SHA_VERSION }}_upgrade.bin
+          image_profile=extended-second-row${profile#extended-secondrow}
+          ./dev.sh make build PROFILE=$profile OUTPUT_FILE=U1_${image_profile}_${{ env.GIT_VERSION }}-${{ env.SHA_VERSION }}_upgrade.bin
         done
 
     - name: Upload builds for per-profile artifacts
@@ -156,10 +157,20 @@ jobs:
       with:
         name: all-builds
 
+    - name: Resolve firmware filename
+      id: firmware
+      env:
+        PROFILE: ${{ matrix.profile }}
+        GIT_VERSION: ${{ needs.custom-firmware-build.outputs.version }}
+        SHA_VERSION: ${{ needs.custom-firmware-build.outputs.sha_version }}
+      run: |
+        suffix=${PROFILE#extended-secondrow}
+        echo "filename=U1_extended-second-row${suffix}_${GIT_VERSION}-${SHA_VERSION}_upgrade.bin" >> "$GITHUB_OUTPUT"
+
     - name: Upload ${{ matrix.profile }} build
       uses: actions/upload-artifact@v7
       with:
-        path: U1_${{ matrix.profile }}_${{ needs.custom-firmware-build.outputs.version }}-${{ needs.custom-firmware-build.outputs.sha_version }}_upgrade.bin
+        path: ${{ steps.firmware.outputs.filename }}
         archive: false
 
   pr-info:
@@ -189,7 +200,8 @@ jobs:
         echo "${{ needs.custom-firmware-build.outputs.job_start }}" > pr-info/job_start
         echo "$(date +%s)" > pr-info/job_end
         for profile in $(sed -e 's/#.*//' -e '/^\s*$/d' .github/rolling-profiles.txt); do
-          echo "U1_${profile}_${GIT_VERSION}-${SHA_VERSION}_upgrade.bin" >> pr-info/artifacts
+          image_profile=extended-second-row${profile#extended-secondrow}
+          echo "U1_${image_profile}_${GIT_VERSION}-${SHA_VERSION}_upgrade.bin" >> pr-info/artifacts
         done
 
     - name: Upload PR info

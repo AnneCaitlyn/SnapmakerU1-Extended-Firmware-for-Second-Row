@@ -1,0 +1,11 @@
+# Keep second-row scripts and patch inputs LF for Linux and the printer.
+overlays/mods/secondrow/** text eol=lf
+*.sh text eol=lf
+*.patch -text
+Makefile text eol=lf
+vars.mk text eol=lf
+overlays/firmware-extended/32-feature-klipper-tweaks/root/usr/local/share/firmware-config/functions/21_settings_tweaks_max_speed.yaml text eol=lf
+overlays/firmware-extended/02-firmware-config/root/usr/local/share/firmware-config/functions/30_upgrade.yaml text eol=lf
+overlays/firmware-extended/40-feature-upgrade-firmware/root/usr/local/share/firmware-config/functions/18_firmware_upgrade.yaml text eol=lf
+overlays/mods/secondrow/**/*.uf2 -text
+overlays/mods/secondrow/**/*.dict -text

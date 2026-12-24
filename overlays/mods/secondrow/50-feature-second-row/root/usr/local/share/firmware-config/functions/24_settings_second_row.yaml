@@ -1,0 +1,336 @@
+# Second row (1-4 extra toolheads) in the Firmware Config page.
+
+settings:
+  integrations:
+    items:
+      second_row:
+        label: Second row toolheads (T4-T7)
+        description: >-
+          1 to 4 extra toolheads on a lifted second row. First run "Second row: detect heads" (Troubleshooting), which
+          writes extended/second_row.cfg with this printer's chip ids; check it in Fluidd/Mainsail. Then choose the level
+          that matches the wiring: the Klipper configs are generated from the settings file at every start and linked
+          into extended/klipper. A level above the wiring stops at the first row move (unwired switches read as
+          pressed). Disabled removes the links, so Klipper runs with the 4 stock heads. Needs the extra heads flashed
+          with this firmware (in the T3 slot) and the lift Pico flashed with
+          /usr/local/share/second-row/u1-klipper-2.2.0-rp2350.uf2.
+        get_cmd:
+          - /usr/local/bin/second-row-config
+          - status
+        options:
+          disabled:
+            label: Disabled (4 stock heads)
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config disable &&
+                echo "Second row disabled. Restarting Klipper..." &&
+                /etc/init.d/S60klipper restart
+          level1:
+            label: "Level 1: lift only"
+            confirm: "Second row level 1: lift and the extra heads, no switches or locks; park detection from the heads' own Hall sensors. Klipper only starts if the heads and the lift Pico are connected and flashed for this firmware."
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config level 1 &&
+                echo "Second row level 1. Restarting Klipper..." &&
+                /etc/init.d/S60klipper restart
+          level2:
+            label: "Level 2: + row switches"
+            confirm: "Second row level 2: level 1 plus the row-down and row-up switches on the lift Pico (default GP7, GP6), checked after every row move. Both must be wired."
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config level 2 &&
+                echo "Second row level 2. Restarting Klipper..." &&
+                /etc/init.d/S60klipper restart
+          level3:
+            label: "Level 3: + park switches"
+            confirm: "Second row level 3: level 2 plus a park switch in each head's holder (default H4 GP0, H5 GP1, H6 GP17; H7 as set in the settings file). All of them must be wired."
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config level 3 &&
+                echo "Second row level 3. Restarting Klipper..." &&
+                /etc/init.d/S60klipper restart
+          level4:
+            label: "Level 4: base, + lock servos"
+            confirm: "Second row level 4: level 3 plus the upper and lower row-lock servos (default GP28, GP22), opened before every row move. Set their angles first (SR_LOCK ... ANGLE=)."
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config level 4 &&
+                echo "Second row level 4. Restarting Klipper..." &&
+                /etc/init.d/S60klipper restart
+        default: disabled
+      second_row_feeders:
+        label: Second row feeder modules
+        description: >-
+          Optional stock feeder modules for automatic material loading on T4-T7. Feeder A (T4/T5) uses the lift
+          Pico. Feeder B (T6/T7) uses a second Pico 2, identified by feeder_chip_id in extended/second_row.cfg and
+          flashed with /usr/local/share/second-row/u1-klipper-2.2.0-rp2350-b.uf2. The generated purge/wiper station
+          must be fitted. Enabling regenerates the
+          active second-row configuration; keep this disabled until the Picos, adapters, 6 V bucks and DRV8833 drivers
+          are connected.
+        get_cmd:
+          - /usr/local/bin/second-row-config
+          - feeder-status
+        options:
+          disabled:
+            label: Disabled (manual load for T4-T7)
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config feeders off &&
+                echo "Second row feeders disabled. Restarting Klipper..." &&
+                /etc/init.d/S60klipper restart
+          enabled:
+            label: Enabled (automatic feeder load/unload)
+            confirm: "Enable second-row feeders? Klipper will require Pico B at feeder_chip_id when T6/T7 exist, and the feeder wiring plus purge station must be ready."
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config feeders on &&
+                echo "Second row feeders enabled. Restarting Klipper..." &&
+                /etc/init.d/S60klipper restart
+        default: disabled
+      second_row_hub_power:
+        label: Second HUB power control
+        description: >-
+          Independent Pico B control of the second toolhead bank. "Relay" matches the Q1-bridged board with an
+          external NC relay on GP6. "Native" drives the HUB's existing HEAD_MCU_POWER/Q2 input and must only be
+          selected after tracing and isolating that 24 V control network. The normal value holds heads on.
+        get_cmd:
+          - /usr/local/bin/second-row-config
+          - hub-control-status
+        options:
+          none:
+            label: Disabled (power remains constant)
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config hub-control none &&
+                /etc/init.d/S60klipper restart
+          relay:
+            label: External NC relay on Pico B GP6
+            confirm: "Use Pico B GP6 for an external normally-closed relay. The Q1 bridge and level/polarity must already be bench-verified."
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config hub-control relay &&
+                /etc/init.d/S60klipper restart
+          native:
+            label: Native HUB Q2/HEAD_MCU_POWER input
+            confirm: "Use Pico B GP6 to drive the native HUB power-control input. Do not select this until the driver interface, polarity, voltage and startup default are verified."
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config hub-control native &&
+                /etc/init.d/S60klipper restart
+        default: none
+      second_row_hub_boot:
+        label: Second HUB targeted BOOT control
+        description: >-
+          Per-head BOOT0 outputs from Pico B GP0-GP3 for a guarded single-head updater. Enable only after the four
+          CN12-side BOOT lines are isolated from the stock mainboard and verified to idle in normal-Klipper state.
+        get_cmd:
+          - /usr/local/bin/second-row-config
+          - hub-boot-status
+        options:
+          disabled:
+            label: Disabled (normal boot only)
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config hub-boot off &&
+                /etc/init.d/S60klipper restart
+          enabled:
+            label: Enabled (targeted updater can select one head)
+            confirm: "Enable four per-head BOOT0 outputs? This requires independent HUB power control and verified isolated BOOT wiring."
+            cmd:
+              - bash
+              - -xc
+              - |
+                /usr/local/bin/second-row-config hub-boot on &&
+                /etc/init.d/S60klipper restart
+        default: disabled
+      second_row_hub_auto_update:
+        label: Update second-row heads with firmware
+        description: >-
+          When a firmware image upgrade is started from this Firmware Config page, schedule guarded updates for the
+          configured T4-T7 heads. At the next boot, before normal Klipper starts, each present second-row head is
+          updated separately using its independent BOOT line. Requires HUB power and BOOT control.
+        get_cmd:
+          - /usr/local/bin/second-row-config
+          - hub-auto-update-status
+        options:
+          disabled:
+            label: Disabled (stock heads only)
+            cmd:
+              - /usr/local/bin/second-row-config
+              - hub-auto-update
+              - "off"
+          enabled:
+            label: Enabled (update T4-T7 on image upgrades)
+            confirm: "After future Firmware Config image upgrades, T4-T7 will be updated before Klipper starts. This requires verified HUB power and per-head BOOT wiring."
+            cmd:
+              - /usr/local/bin/second-row-config
+              - hub-auto-update
+              - "on"
+        default: disabled
+
+actions:
+  troubleshooting:
+    items:
+      second-row-detect:
+        label: "Second row: detect heads"
+        description: List the extra toolheads and Pico 2 boards on USB, with their chip ids and head firmware. Writes extended/second_row.cfg if there is none yet.
+        cmd:
+          - /usr/local/bin/second-row-config
+          - detect
+        background: false
+        message: "Second row:"
+
+quick_actions:
+  second_row_updates:
+    label: Second-row toolhead updates
+    items:
+      second-row-update-status:
+        label: Show Pending Extra-head Update
+        description: Report whether a T4-T7 firmware update is waiting for the next boot.
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --pending-status
+        background: false
+      second-row-update-cancel:
+        label: Cancel Pending Extra-head Update
+        description: Remove the retry marker without changing toolhead firmware. T4-T7 may then remain on their previous firmware version.
+        if_cmd: >-
+          /usr/local/bin/second-row-update --pending-status | grep -qx pending
+        confirm: "Cancel the pending T4-T7 firmware update? The marker will be removed; extra heads will keep their current firmware until updated manually or by a later image upgrade."
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --cancel-pending
+        background: false
+      second-row-update-preflight-t4:
+        label: Preflight T4
+        description: Check T4, Pico B, HUB power/BOOT settings and the planned flash command without changing hardware.
+        if_cmd: >-
+          /usr/local/bin/second-row-config hub-boot-status | grep -qx enabled &&
+          grep -q '^\[head 4\]' /oem/printer_data/config/extended/second_row.cfg
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --tool
+          - "4"
+          - --firmware
+          - /home/lava/firmware_MCU/at32f415.bin
+        background: false
+      second-row-update-flash-t4:
+        label: Update T4
+        description: Update T4 on the second HUB to this printer image's toolhead firmware. Stops Klipper; requires exactly one DFU device.
+        if_cmd: >-
+          /usr/local/bin/second-row-config hub-boot-status | grep -qx enabled &&
+          grep -q '^\[head 4\]' /oem/printer_data/config/extended/second_row.cfg
+        confirm: "Update second-row T4 now? Klipper will stop, the whole second HUB bank will power off for at least 10 seconds, and exactly one DFU device must appear."
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --tool
+          - "4"
+          - --firmware
+          - /home/lava/firmware_MCU/at32f415.bin
+          - --execute
+        background: false
+      second-row-update-preflight-t5:
+        label: Preflight T5
+        description: Check T5, Pico B, HUB power/BOOT settings and the planned flash command without changing hardware.
+        if_cmd: >-
+          /usr/local/bin/second-row-config hub-boot-status | grep -qx enabled &&
+          grep -q '^\[head 5\]' /oem/printer_data/config/extended/second_row.cfg
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --tool
+          - "5"
+          - --firmware
+          - /home/lava/firmware_MCU/at32f415.bin
+        background: false
+      second-row-update-flash-t5:
+        label: Update T5
+        description: Update T5 on the second HUB to this printer image's toolhead firmware. Stops Klipper; requires exactly one DFU device.
+        if_cmd: >-
+          /usr/local/bin/second-row-config hub-boot-status | grep -qx enabled &&
+          grep -q '^\[head 5\]' /oem/printer_data/config/extended/second_row.cfg
+        confirm: "Update second-row T5 now? Klipper will stop, the whole second HUB bank will power off for at least 10 seconds, and exactly one DFU device must appear."
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --tool
+          - "5"
+          - --firmware
+          - /home/lava/firmware_MCU/at32f415.bin
+          - --execute
+        background: false
+      second-row-update-preflight-t6:
+        label: Preflight T6
+        description: Check T6, Pico B, HUB power/BOOT settings and the planned flash command without changing hardware.
+        if_cmd: >-
+          /usr/local/bin/second-row-config hub-boot-status | grep -qx enabled &&
+          grep -q '^\[head 6\]' /oem/printer_data/config/extended/second_row.cfg
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --tool
+          - "6"
+          - --firmware
+          - /home/lava/firmware_MCU/at32f415.bin
+        background: false
+      second-row-update-flash-t6:
+        label: Update T6
+        description: Update T6 on the second HUB to this printer image's toolhead firmware. Stops Klipper; requires exactly one DFU device.
+        if_cmd: >-
+          /usr/local/bin/second-row-config hub-boot-status | grep -qx enabled &&
+          grep -q '^\[head 6\]' /oem/printer_data/config/extended/second_row.cfg
+        confirm: "Update second-row T6 now? Klipper will stop, the whole second HUB bank will power off for at least 10 seconds, and exactly one DFU device must appear."
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --tool
+          - "6"
+          - --firmware
+          - /home/lava/firmware_MCU/at32f415.bin
+          - --execute
+        background: false
+      second-row-update-preflight-t7:
+        label: Preflight T7
+        description: Check T7, Pico B, HUB power/BOOT settings and the planned flash command without changing hardware.
+        if_cmd: >-
+          /usr/local/bin/second-row-config hub-boot-status | grep -qx enabled &&
+          grep -q '^\[head 7\]' /oem/printer_data/config/extended/second_row.cfg
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --tool
+          - "7"
+          - --firmware
+          - /home/lava/firmware_MCU/at32f415.bin
+        background: false
+      second-row-update-flash-t7:
+        label: Update T7
+        description: Update T7 on the second HUB to this printer image's toolhead firmware. Stops Klipper; requires exactly one DFU device.
+        if_cmd: >-
+          /usr/local/bin/second-row-config hub-boot-status | grep -qx enabled &&
+          grep -q '^\[head 7\]' /oem/printer_data/config/extended/second_row.cfg
+        confirm: "Update second-row T7 now? Klipper will stop, the whole second HUB bank will power off for at least 10 seconds, and exactly one DFU device must appear."
+        cmd:
+          - /usr/local/bin/second-row-update
+          - --tool
+          - "7"
+          - --firmware
+          - /home/lava/firmware_MCU/at32f415.bin
+          - --execute
+        background: false

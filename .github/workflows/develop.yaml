@@ -96,7 +96,8 @@ jobs:
         FIRMWARE_UPGRADE_URL: ${{ vars.FIRMWARE_UPGRADE_DEVELOP_URL }}
       run: |
         for profile in $(sed -e 's/#.*//' -e '/^\s*$/d' .github/rolling-profiles.txt); do
-          ./dev.sh make build PROFILE=$profile OUTPUT_FILE=U1_${profile}_${{ env.GIT_VERSION }}_upgrade.bin
+          image_profile=extended-second-row${profile#extended-secondrow}
+          ./dev.sh make build PROFILE=$profile OUTPUT_FILE=U1_${image_profile}_${{ env.GIT_VERSION }}_upgrade.bin
         done
 
     - name: Generate rolling release notes
