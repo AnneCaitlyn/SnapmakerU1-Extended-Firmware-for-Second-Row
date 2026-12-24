@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = []
 # Head firmware build, part of the by-id name. It changes when the heads are re-flashed after a printer
 # firmware update: Klipper then cannot find the heads until it matches.
-HEAD_FW = '20261130204510-d41714fe05'
+HEAD_FW = '20261207143731-107748fea9'
 # Bed drop for a second-row change, from wherever the bed is. Current Fusion V82: the three nozzle pads are
 # 6.7946 mm below the nozzle plane in the lowered pose and throughout the complete 90-degree sweep. Rounded up
 # to 0.1 mm so a printed part's top clears the row. The stationary wiper is not part of this value.
@@ -116,16 +116,32 @@ WIPER_Y_MIN = 244.8
 WIPER_Y_MAX = 258.8
 WIPER_SPEED = 6000
 WIPER_ACCEL = 5000
+# Optional second-row feeder modules. The first module runs on Pico A (lift); the second, for T6/T7, runs on Pico B
+# as [mcu hub2].
+FEEDERS = False
+FEEDER_CHIP_ID = ''
+FEEDER_PRELOAD_LENGTH = 950
+# Optional independent control for the second HUB board on Pico B. Boot pins are only for a deliberate,
+# single-head update; they are idle during normal operation.
+HUB2_CHIP_ID = ''
+HUB_POWER_CONTROL = 'none'
+HUB_POWER_PIN = 'hub2:gpio6'
+HUB_POWER_ON_LEVEL = 0
+HUB_BOOT_CONTROL = False
+HUB_BOOT_ACTIVE_LEVEL = 0
+HUB_BOOT_IDLE_LEVEL = 1
+HUB_POWER_OFF_MS = 10000
+HUB_BOOT_PINS = {4: 'hub2:gpio0', 5: 'hub2:gpio1', 6: 'hub2:gpio2', 7: 'hub2:gpio3'}
 
 USAGE = ('usage: make_second_row_tools_cfg.py [--settings=FILE] [--level=1-4] [--firmware=VERSION | --head-fw=BUILD |\n'
          '       --head-fw-file=FILE] [--rack-lift=OUT] [--toolchange-speed-config=FILE]\n'
-         '       [--all-switches] [--all-locks] second_row_tools.cfg')
+         '       [--all-switches] [--all-locks] [--feeders|--no-feeders] second_row_tools.cfg')
 args = [a for a in sys.argv[1:] if not a.startswith('--')]
 opts = dict(a[2:].split('=', 1) for a in sys.argv[1:] if a.startswith('--') and '=' in a)
 flags = [a for a in sys.argv[1:] if a.startswith('--') and '=' not in a]
 unknown = [a for a in list(opts) + [f[2:] for f in flags] if a not in (
     'settings', 'level', 'firmware', 'head-fw', 'head-fw-file', 'rack-lift', 'rack-lift-template', 'all-switches',
-    'all-locks', 'toolchange-speed-config')]
+    'all-locks', 'toolchange-speed-config', 'feeders', 'no-feeders')]
 if len(args) != 1 or unknown:
     sys.exit(USAGE + ('\nunknown option: --%s' % unknown[0] if unknown else ''))
 SETTINGS = opts.get('settings', os.path.join(HERE, 'second_row.example.cfg'))
@@ -155,6 +171,10 @@ TUNABLE = {
     'wiper_speed': 'WIPER_SPEED', 'wiper_accel': 'WIPER_ACCEL',
     'row2_fast_move_speed': 'ROW2_FAST_MOVE_SPEED', 'row2_slow_move_speed': 'ROW2_SLOW_MOVE_SPEED',
     'row2_grab_speed': 'ROW2_GRAB_SPEED', 'row2_switch_accel': 'ROW2_SWITCH_ACCEL',
+    'feeder_preload_length': 'FEEDER_PRELOAD_LENGTH',
+    'hub_power_control': 'HUB_POWER_CONTROL', 'hub_power_pin': 'HUB_POWER_PIN',
+    'hub_power_on_level': 'HUB_POWER_ON_LEVEL', 'hub_boot_active_level': 'HUB_BOOT_ACTIVE_LEVEL',
+    'hub_boot_idle_level': 'HUB_BOOT_IDLE_LEVEL', 'hub_power_off_ms': 'HUB_POWER_OFF_MS',
 }
 cfg = configparser.ConfigParser(inline_comment_prefixes=('#', ';'), interpolation=None)
 try:
@@ -165,9 +185,31 @@ except configparser.Error as e:
 if not cfg.has_section('second_row'):
     fail('no [second_row] section')
 row = cfg['second_row']
+if 'feeders' in row:
+    try:
+        FEEDERS = row.getboolean('feeders')
+    except ValueError:
+        fail('feeders must be true or false')
+FEEDER_CHIP_ID = row.get('feeder_chip_id', '').strip()
+HUB2_CHIP_ID = row.get('hub2_chip_id', '').strip() or FEEDER_CHIP_ID
+if 'hub_boot_control' in row:
+    try:
+        HUB_BOOT_CONTROL = row.getboolean('hub_boot_control')
+    except ValueError:
+        fail('hub_boot_control must be true or false')
+if '--feeders' in flags:
+    FEEDERS = True
+elif '--no-feeders' in flags:
+    FEEDERS = False
 for key, value in row.items():
-    if key in ('level', 'lift_chip_id'):
+    if key in ('level', 'lift_chip_id', 'feeders', 'feeder_chip_id', 'hub2_chip_id', 'hub_boot_control',
+               'hub_auto_update_on_upgrade'):
         continue
+    if re.fullmatch(r'hub_boot_\d+_pin', key):
+        n = int(key[len('hub_boot_'):-len('_pin')])
+        if n in range(4, 8):
+            HUB_BOOT_PINS[n] = value.strip()
+            continue
     if key not in TUNABLE:
         fail('unknown key %r in [second_row]' % key)
     name = TUNABLE[key]
@@ -248,6 +290,35 @@ if WIPER_FITTED:
         fail('wiper_speed and wiper_accel must be positive')
 if min(ROW2_FAST_MOVE_SPEED, ROW2_SLOW_MOVE_SPEED, ROW2_GRAB_SPEED, ROW2_SWITCH_ACCEL) <= 0:
     fail('row2 tool-change speeds and acceleration must be positive')
+if not 600 <= FEEDER_PRELOAD_LENGTH <= 2500:
+    fail('feeder_preload_length must be 600-2500 mm')
+if FEEDERS and not WIPER_FITTED:
+    fail('feeders require a purge station (wiper_servo_pin and wiper_park_pin)')
+if FEEDERS and LAST >= 6 and not HUB2_CHIP_ID:
+    fail('feeders for T6/T7 require hub2_chip_id (the Pico B chip id)')
+if FEEDER_CHIP_ID and not re.fullmatch(r'[0-9A-Za-z_]+', FEEDER_CHIP_ID):
+    fail('feeder_chip_id must be the Pico B by-id chip id')
+if HUB2_CHIP_ID and not re.fullmatch(r'[0-9A-Za-z_]+', HUB2_CHIP_ID):
+    fail('hub2_chip_id must be the Pico B by-id chip id')
+HUB_POWER_CONTROL = HUB_POWER_CONTROL.strip().lower()
+if HUB_POWER_CONTROL not in ('none', 'relay', 'native'):
+    fail('hub_power_control must be none, relay or native')
+if HUB_POWER_CONTROL != 'none' and not HUB2_CHIP_ID:
+    fail('hub power control requires hub2_chip_id (the Pico B chip id)')
+if HUB_BOOT_CONTROL and HUB_POWER_CONTROL == 'none':
+    fail('hub_boot_control requires hub_power_control=relay or native')
+if HUB_POWER_ON_LEVEL not in (0, 1):
+    fail('hub_power_on_level must be 0 or 1')
+if HUB_BOOT_ACTIVE_LEVEL not in (0, 1) or HUB_BOOT_IDLE_LEVEL not in (0, 1):
+    fail('hub boot levels must be 0 or 1')
+if HUB_BOOT_ACTIVE_LEVEL == HUB_BOOT_IDLE_LEVEL:
+    fail('hub_boot_active_level and hub_boot_idle_level must differ')
+if HUB_POWER_OFF_MS < 10000:
+    fail('hub_power_off_ms must be at least 10000')
+if HUB_BOOT_CONTROL:
+    missing = [n for n in heads if not HUB_BOOT_PINS.get(n)]
+    if missing:
+        fail('hub_boot_control needs boot pins for %s' % ', '.join('T%d' % n for n in missing))
 
 if '--all-switches' in flags:
     ROW_DOWN_SWITCH, ROW_UP_SWITCH, PARK_SWITCHES = ROW_DOWN_PIN, ROW_UP_PIN, dict(PARK_PINS)
@@ -257,7 +328,6 @@ if '--all-locks' in flags:
 # printer's /home/lava/firmware_MCU/VERSION (--head-fw-file on the printer), and becomes the heads' once they are
 # re-flashed with it.
 HEAD_FW_BY_FIRMWARE = {
-    '2.0.0-phase-2b2aa9c': '20261130204510-d41714fe05',
     '2.2.0-paxx12-develop-7a94b56': '20261207143731-107748fea9',
     '2.2.0-paxx12-develop-5f58921': '20261207143731-107748fea9',
 }
@@ -296,6 +366,9 @@ if level:
     PARK_SWITCHES = dict(PARK_PINS) if level >= 3 else {}
     UPPER_LOCK_SERVO, LOWER_LOCK_SERVO = (UPPER_LOCK_PIN, LOWER_LOCK_PIN) if level >= 4 else (None, None)
     build_lines.insert(0, 'Build: level %d (%s), %s.' % ((level,) + LEVELS[level]))
+if FEEDERS:
+    build_lines.append('Feeders: enabled (%s; Pico B supplies T6-T7).' %
+                       ('left2 on Pico A, right2 on Pico B' if LAST >= 6 else 'left2 on Pico A'))
 build_lines.insert(0, 'Heads: %s, from %s.' % (', '.join('H%d' % n for n in heads), os.path.basename(SETTINGS)))
 LOCKS = [(name, pin, open_angle, open_angle + stroke) for name, pin, open_angle, stroke in (
     ('upper', UPPER_LOCK_SERVO, UPPER_LOCK_OPEN, UPPER_LOCK_STROKE),
@@ -311,6 +384,15 @@ used += [('%s lock servo' % name, pin) for name, pin, _, _ in LOCKS]
 if WIPER_SERVO_PIN:
     used += [('wiper servo', WIPER_SERVO_PIN), ('wiper parked switch', WIPER_PARK_PIN)]
 used += [('rack_lift.cfg', 'lift:gpio%d' % g) for g in (2, 3, 4, 5, 25)]
+if FEEDERS:
+    feeder_gpios = (10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 26, 27)
+    used += [('feeder A', 'lift:gpio%d' % g) for g in feeder_gpios]
+    if LAST >= 6:
+        used += [('feeder B', 'hub2:gpio%d' % g) for g in feeder_gpios]
+if HUB_POWER_CONTROL != 'none':
+    used += [('HUB2 power control', HUB_POWER_PIN)]
+if HUB_BOOT_CONTROL:
+    used += [('HUB2 T%d BOOT0' % n, HUB_BOOT_PINS[n]) for n in heads]
 seen = {}
 for what, pin in used:
     if not pin:
@@ -365,10 +447,9 @@ HEADER = """\
 # - Row locks: {lock_note}
 # - SR_SWITCHES lists the state of every switch and lock (wiring checks).
 # - {station_note}
-# - No feeder modules, RFID, entangle detection or XYZ offsets for {row2_t} yet.
-# - Filament for {row2_t} is loaded by hand: SR_LOAD_FILAMENT / SR_UNLOAD_FILAMENT TOOL={row2_nums}. In the
-#   AFC-Lite panel they are lanes {row2_lanes} (unit U1_2nd_Row, shown as "U1 2nd Row"), whose load/unload
-#   buttons run those macros.
+# - {feeder_note}
+# - {filament_note} In the AFC-Lite panel they are lanes {row2_lanes}
+#   (unit U1_2nd_Row, shown as "U1 2nd Row"), whose load/unload buttons run the same macros.
 # - XYZ offsets: SR_XYZ_CALIBRATE (build plate off) measures all {n_tools} heads in one session; the stock wizard only does
 #   T0-T3 and, with {n_tools} result slots, no longer saves.
 
@@ -377,6 +458,112 @@ max_physical_extruder_num: {n_tools}
 
 [heater_fan power_fan]
 heater: {heaters}
+"""
+
+FEEDER_MODULE = """\
+#################################################################
+###    filament feeder {name} on {mcu}
+#################################################################
+[filament_feed {name}]
+filament_ch_1: {ch1}
+filament_ch_2: {ch2}
+light_ch_1_white: {mcu}:gpio18
+light_ch_1_red: {mcu}:gpio19
+light_ch_2_white: {mcu}:gpio20
+light_ch_2_red: {mcu}:gpio21
+port_ch_1_pin: {mcu}:gpio26
+port_ch_2_pin: {mcu}:gpio27
+port_ch_1_threshold: 0.18
+port_ch_2_threshold: 0.18
+wheel_tach_ch_1_1_pin: {mcu}:gpio13
+wheel_tach_ch_1_2_pin: {mcu}:gpio14
+wheel_tach_ch_2_1_pin: {mcu}:gpio15
+wheel_tach_ch_2_2_pin: {mcu}:gpio16
+wheel_tach_ppr: 6
+wheel_tach_poll_interval: 0.0005
+motor_ch_1_pin: {mcu}:gpio10
+motor_ch_2_pin: {mcu}:gpio11
+motor_cycle_time: 0.01
+motor_max_value: 1.0
+motor_tach_pin: {mcu}:gpio12
+motor_tach_ppr: 1
+motor_tach_poll_interval: 0.0005
+load_position_x: 150
+load_position_y: 5
+load_extrude_max_times: 20
+preload_length: {preload_length}
+coil_freq_thershold_soft: 800
+coil_freq_thershold_hard: 1500
+"""
+
+FILAMENT_ENTANGLE = """\
+[filament_entangle_detect e{n}_filament]
+extruder: extruder{n}
+filament_feed: {module}
+skip_length: 20
+"""
+
+FILAMENT_FEED_VARS = """\
+# Extends the stock T0-T3 feeder map. Klipper's config reader merges this repeated section.
+[gcode_macro _FILAMENT_FEED_VARIABLE]
+variable_module_sequence: {modules}
+variable_channel_sequence: {channels}
+gcode:
+"""
+
+HUB_BOOT_OUTPUT = """\
+[output_pin sr_hub_boot{n}]
+# T{n} BOOT0 on the second HUB board. Idle level during normal operation.
+pin: {pin}
+value: {idle}
+shutdown_value: {idle}
+"""
+
+HUB_CONTROL_CONFIG = """\
+#################################################################
+###    second HUB board power and targeted BOOT control ({mode})
+#################################################################
+[output_pin sr_hub_power]
+# The output value represented by ON is configured by hub_power_on_level.
+pin: {power_pin}
+value: {power_on}
+shutdown_value: {power_on}
+{boot_outputs}
+"""
+
+HUB_CONTROL_MACROS = """\
+[gcode_macro SR_HUB_POWER]
+description: Turn the second HUB toolhead rail on or off
+gcode:
+    {{% set state = params.STATE|default('')|upper %}}
+    {{% if state not in ['ON', 'OFF'] %}}
+        _SR_FAIL MSG="SR: HUB POWER STATE must be ON or OFF"
+    {{% endif %}}
+    {{% if state == 'ON' %}}
+        SET_PIN PIN=sr_hub_power VALUE={power_on}
+    {{% else %}}
+        SET_PIN PIN=sr_hub_power VALUE={power_off}
+    {{% endif %}}
+    RESPOND MSG="SR: second HUB power {{state}}"
+
+[gcode_macro SR_HUB_BOOT_IDLE]
+description: Return every configured second-HUB BOOT0 line to normal-boot level
+gcode:
+{boot_idle_commands}
+
+[gcode_macro SR_HUB_BOOT_SELECT]
+description: Diagnostic only: assert one BOOT0 line without cycling HUB power; TOOL={boot_ids}
+gcode:
+    {{% set tool = params.TOOL|default(-1)|int %}}
+    {{% if not {boot_control} %}}
+        _SR_FAIL MSG="SR: HUB BOOT control is not enabled in second_row.cfg"
+    {{% endif %}}
+    {{% if tool not in [{boot_ids}] %}}
+        _SR_FAIL MSG="SR: TOOL must be one of {boot_ids}"
+    {{% endif %}}
+    SR_HUB_BOOT_IDLE
+{boot_macros}
+    RESPOND MSG="SR: T{{tool}} BOOT0 selected; use second-row-update to control the bank power cycle"
 """
 
 TOOL_TEMPLATE = """
@@ -1130,7 +1317,7 @@ gcode:
     RESPOND MSG="SR_TOOL_CYCLE: done, {{count}} x {{tools|length}} tool changes"
 
 [gcode_macro _SR_FILAMENT_PREPARE]
-# Load/unload helper for {row2_t}, which have no feeder: home if needed, pick the head, move to the
+# Manual-load fallback for {row2_t}: home if needed, pick the head, move to the
 # configured purge point (or the front of the plate in a station-free build), then heat. TEMP=0 (or none):
 # from the tool's material as set in the filament settings (AFC panel, SET_MATERIAL), 220 if unknown.
 variable_material_temps: {{'PLA': 220, 'PETG': 240, 'ABS': 255, 'ASA': 260, 'TPU': 230, 'PA': 270, 'PC': 270}}
@@ -1162,11 +1349,18 @@ gcode:
     M109 S{{temp}}
 
 [gcode_macro SR_LOAD_FILAMENT]
-description: Load filament into {row2_t} by hand: TOOL={row2_nums} [TEMP] LENGTH=80 SPEED=150 (mm/min). Picks the head, heats it at the purge location (TEMP from the set material by default), then turns the extruder slowly while you push the filament in.
-# The extruder turns LENGTH mm at SPEED: push the filament into the head's inlet until the gears pull it in;
-# purge is caught by the wiper station when fitted. Then park it (PARK_EXTRUDER) or pick another tool.
+description: Load filament into {row2_t}: TOOL={row2_nums}. Uses the connected feeder in feeder builds, otherwise assists a manual load with [TEMP] LENGTH=80 SPEED=150 (mm/min).
 gcode:
     {{% set tool = params.TOOL|default(-1)|int %}}
+    {{% set v = printer['gcode_macro _SR_ROW'] %}}
+    {{% if tool < 0 or tool >= v.tools|length or v.tools[tool] not in v.row2 %}}
+        _SR_FAIL MSG="SR: TOOL must be {row2_range}"
+    {{% endif %}}
+    {{% if {feeders} %}}
+        M118 Loading T{{tool}} through the second-row feeder...
+        AUTO_FEEDING EXTRUDER={{tool}} LOAD=1
+        M118 T{{tool}} feeder load complete
+    {{% else %}}
     {{% set temp = params.TEMP|default(0)|int %}}
     {{% set length = params.LENGTH|default(80)|float %}}
     {{% set speed = params.SPEED|default(150)|float %}}
@@ -1185,13 +1379,21 @@ gcode:
 {load_cleanup}
     M107
     RESPOND MSG="SR: T{{tool}} loaded, purged into the wiper chute and cleaned. PARK_EXTRUDER or pick another tool."
+    {{% endif %}}
 
 [gcode_macro SR_UNLOAD_FILAMENT]
-description: Unload filament from {row2_t} by hand: TOOL={row2_nums} [TEMP] EXTRA=30. Picks the head, heats it at the purge location (TEMP from the set material by default), forms the tip and retracts (stock sequence), then you pull the filament out.
-# The stock CONTROL_RETRACT_ACTION purges a little and retracts about 70 mm with tip forming; EXTRA mm more
-# retraction then clears the head's gears. The stock unload uses the feeder to pull it back: here it's by hand.
+description: Unload filament from {row2_t}: TOOL={row2_nums}. Uses the connected feeder in feeder builds, otherwise assists a manual unload with [TEMP] EXTRA=30.
 gcode:
     {{% set tool = params.TOOL|default(-1)|int %}}
+    {{% set v = printer['gcode_macro _SR_ROW'] %}}
+    {{% if tool < 0 or tool >= v.tools|length or v.tools[tool] not in v.row2 %}}
+        _SR_FAIL MSG="SR: TOOL must be {row2_range}"
+    {{% endif %}}
+    {{% if {feeders} %}}
+        M118 Unloading T{{tool}} through the second-row feeder...
+        AUTO_FEEDING EXTRUDER={{tool}} UNLOAD=1
+        M118 T{{tool}} feeder unload complete
+    {{% else %}}
     {{% set temp = params.TEMP|default(0)|int %}}
     {{% set extra = params.EXTRA|default(30)|float %}}
     {{% if extra < 0 or extra > 100 %}}
@@ -1208,6 +1410,7 @@ gcode:
 {unload_cleanup}
     M107
     RESPOND MSG="SR: T{{tool}} unloaded and the nozzle cleaned. Pull the filament out of the head's inlet, then PARK_EXTRUDER or pick another tool."
+    {{% endif %}}
 
 [gcode_macro SR_XYZ_CALIBRATE]
 description: XYZ offset calibration of all {n_tools} heads in one session, build plate removed. CLEAN=1 purges and wipes heads at fitted stations first; station-free heads must be clean manually. TEMP=140 BED=55
@@ -1271,8 +1474,7 @@ gcode:
 enabled: True
 {afc_lanes}
 # CHANGE_TOOL, LANE_UNLOAD and TOOL_UNLOAD: same sections as in the Extended Firmware's afc.cfg, so this gcode
-# replaces theirs (extended/klipper/ loads in name order, afc.cfg first). E0-E3 keep their body; {row2_t} have no
-# feeder and load/unload by hand. Check these against afc.cfg after an Extended Firmware update.
+# replaces theirs (extended/klipper/ loads in name order, afc.cfg first). {afc_feeder_note}
 [gcode_macro CHANGE_TOOL]
 description: Change tool/lane with automatic load/unload
 gcode:
@@ -1802,18 +2004,36 @@ if 'head-fw-file' in opts:
     patch = 'built into the second-row firmware image'
 elif opts.get('firmware', '2.0.0-phase-2b2aa9c') != '2.0.0-phase-2b2aa9c':
     patch = 'the second-row mod patch for %s' % opts['firmware']
+if FEEDERS:
+    feeder_note = ('Feeder A (`filament_feed left2`) is on Pico A for T4/T5'
+                   + ('; feeder B (`filament_feed right2`) is on Pico B for T6/T7' if LAST >= 6 else ''))
+    filament_note = ('Automatic feeder material loading is enabled for %s through SR_LOAD_FILAMENT, '
+                     'SR_UNLOAD_FILAMENT and AUTO_FEEDING. RFID remains stock-channel only.' % ROW2_T)
+    afc_feeder_note = ('E0-E3 and %s all use the automatic feeder path. Check this against afc.cfg after an '
+                       'Extended Firmware update.' % ROW2_T)
+else:
+    feeder_note = 'No second-row feeder modules are configured; T4-T7 use the manual filament helpers.'
+    filament_note = ('Filament for %s is loaded by hand with SR_LOAD_FILAMENT / SR_UNLOAD_FILAMENT %s.'
+                     % (ROW2_T, 'TOOL=%s' % ROW2_NUMS))
+    afc_feeder_note = ('E0-E3 keep the stock feeder path; %s load and unload by hand. Check this against afc.cfg '
+                       'after an Extended Firmware update.' % ROW2_T)
 build_line = ''.join('# %s\n' % line for line in build_lines)
 # Names and lists that depend on the number of heads, for HEADER and GUARDS
+mcus = ''.join('[mcu e%d]\nserial: /dev/serial/by-id/usb-Klipper_stm32f105xc-%s_%s-if00\n\n'
+               % (n, HEAD_FW, chip) for n, chip, _, _ in TOOLS)
+if (FEEDERS and LAST >= 6) or HUB_POWER_CONTROL != 'none':
+    mcus += ('[mcu hub2]\n'
+             'serial: /dev/serial/by-id/usb-Klipper_rp2350-00000000000000-0000000000_%s-if00\n\n'
+             % (HUB2_CHIP_ID or FEEDER_CHIP_ID or 'REPLACE_WITH_HUB2_PICO_CHIP_ID'))
 NAMES = dict(
     row2_h=HEADS_H, row2_t=ROW2_T, row2_e=ROW2_E, row2_x=ROW2_X, row2_nums=ROW2_NUMS, row2_range=ROW2_RANGE,
     row2_lanes='E4' if LAST == 4 else 'E4-E%d' % LAST, n_tools=N_TOOLS, all_t='T0-T%d' % LAST, cycle=CYCLE,
     row2_list=['extruder%d' % n for n, _, _, _ in TOOLS],
     tools_list=['extruder'] + ['extruder%d' % n for n in range(1, N_TOOLS)],
     heaters=', '.join(['extruder'] + ['extruder%d' % n for n in range(1, N_TOOLS)]),
-    mcus=''.join('[mcu e%d]\nserial: /dev/serial/by-id/usb-Klipper_stm32f105xc-%s_%s-if00\n\n' % (n, HEAD_FW, chip)
-                 for n, chip, _, _ in TOOLS))
+    mcus=mcus)
 out = [HEADER.format(row_note=row_note, park_note=park_note, lock_note=lock_note, station_note=station_note,
-                     patch=patch,
+                     feeder_note=feeder_note, filament_note=filament_note, patch=patch,
                      build_line=build_line, **NAMES)]
 for n, _, park, _ in TOOLS:
     if n in PARK_SWITCHES:
@@ -1824,6 +2044,42 @@ for n, _, park, _ in TOOLS:
         n=n, park=park, y_idle=ROW2_FRONT_Y, park_detector=park_detector,
         fast_move_speed=ROW2_FAST_MOVE_SPEED, slow_move_speed=ROW2_SLOW_MOVE_SPEED,
         grab_speed=ROW2_GRAB_SPEED, switch_accel=ROW2_SWITCH_ACCEL))
+if FEEDERS:
+    out.append(FEEDER_MODULE.format(
+        name='left2', mcu='lift', ch1=4, ch2=5, preload_length=FEEDER_PRELOAD_LENGTH))
+    if LAST >= 6:
+        out.append(FEEDER_MODULE.format(
+            name='right2', mcu='hub2', ch1=6, ch2=7, preload_length=FEEDER_PRELOAD_LENGTH))
+    for n, _, _, _ in TOOLS:
+        out.append(FILAMENT_ENTANGLE.format(n=n, module='left2' if n < 6 else 'right2'))
+    modules = ['left', 'left', 'right', 'right']
+    channels = [1, 0, 0, 1]
+    for n in heads:
+        modules.append('left2' if n < 6 else 'right2')
+        channels.append(0 if n % 2 == 0 else 1)
+    out.append(FILAMENT_FEED_VARS.format(
+        modules=','.join("'%s'" % name for name in modules),
+        channels=','.join(str(channel) for channel in channels)))
+if HUB_POWER_CONTROL != 'none':
+    out.append(HUB_CONTROL_CONFIG.format(
+        mode=HUB_POWER_CONTROL, power_pin=HUB_POWER_PIN, power_on=HUB_POWER_ON_LEVEL,
+        boot_idle=HUB_BOOT_IDLE_LEVEL,
+        boot_outputs=''.join(HUB_BOOT_OUTPUT.format(
+            n=n, pin=HUB_BOOT_PINS[n], idle=HUB_BOOT_IDLE_LEVEL) for n in heads)
+        if HUB_BOOT_CONTROL else ''))
+    out.append(HUB_CONTROL_MACROS.format(
+        power_off=1 - HUB_POWER_ON_LEVEL, power_on=HUB_POWER_ON_LEVEL,
+        boot_active=HUB_BOOT_ACTIVE_LEVEL, boot_idle=HUB_BOOT_IDLE_LEVEL,
+        off_ms=HUB_POWER_OFF_MS, boot_control=1 if HUB_BOOT_CONTROL else 0,
+        boot_ids=','.join(str(n) for n in heads),
+        boot_idle_commands=''.join(
+            '    SET_PIN PIN=sr_hub_boot%d VALUE=%d\n' % (n, HUB_BOOT_IDLE_LEVEL) for n in heads)
+        if HUB_BOOT_CONTROL else '    ; no BOOT pins configured\n',
+        boot_macros=''.join(
+            '    {%% if tool == %d %%}\n'
+            '        SET_PIN PIN=sr_hub_boot%d VALUE=%d\n'
+            '    {%% endif %%}\n' % (n, n, HUB_BOOT_ACTIVE_LEVEL) for n in heads)
+        if HUB_BOOT_CONTROL else ''))
 afc_lanes = ''.join(AFC_LANE.format(n=n) for n, _, _, _ in TOOLS)
 verify = dict(verify_moved_down='', verify_down='', verify_moved_up='')
 in_place_up = ''
@@ -1847,7 +2103,8 @@ out.append(GUARDS.format(bed_drop=BED_DROP, bed_speed=BED_SPEED, front_y=ROW2_FR
                          unload_cleanup=unload_cleanup, before_change=before_change,
                          preextrude_logic=preextrude_logic, xyz_wiper_cleanup=xyz_wiper_cleanup,
                          discard_logic=discard_logic,
-                         station_move_note=station_move_note, **verify, **locks, **NAMES))
+                         station_move_note=station_move_note, feeders=1 if FEEDERS else 0,
+                         afc_feeder_note=afc_feeder_note, **verify, **locks, **NAMES))
 if WIPER_FITTED:
     out.append(WIPER_CONFIG.format(
         servo_pin=WIPER_SERVO_PIN, park_pin=WIPER_PARK_PIN, park_angle=WIPER_PARK_ANGLE,

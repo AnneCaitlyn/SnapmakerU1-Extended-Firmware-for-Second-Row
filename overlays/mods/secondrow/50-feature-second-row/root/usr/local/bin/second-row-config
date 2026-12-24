@@ -3,11 +3,21 @@
 # Everything printer-specific is in the settings file
 # /oem/printer_data/config/extended/second_row.cfg (editable in Fluidd/Mainsail); the Klipper configs are generated
 # from it on the printer, into /run/second-row, and linked into extended/klipper:
-#   detect   list the extra heads and the lift Pico found over USB; writes the settings file if there is none
+#   detect   list the extra heads and Pico 2 boards found over USB; writes the settings file if there is none
 #   level N  wiring level 1-4 (1 lift only, 2 + row switches, 3 + park switches, 4 + row-lock servos): generate the
 #            configs and link them
 #   disable  level 0: remove the links, so Klipper runs with the 4 stock heads
+#   feeders on|off
+#            enable/disable the optional feeder modules in the settings and regenerate if the row is active
+#   hub-control none|relay|native
+#            select independent Pico-B control of the second HUB power input
+#   hub-boot on|off
+#            enable/disable the deliberately isolated per-head BOOT0 outputs
+#   hub-auto-update on|off
+#            update the configured extra heads after a Firmware Config image upgrade
 #   status   disabled, or level1 ... level4 (the Firmware Config page reads it)
+#   feeder-status
+#            enabled or disabled (the Firmware Config feeder setting reads it)
 #   boot     at every start (S58second-row, between S49extended-config and Klipper) and after a Max Speed change:
 #            generate and link again, using the active PAXX 10_max_speed.cfg when present.
 # boot and level also move files with justinh-rahb's [phase_calibrate] (2.0.0-phase firmware) out of
@@ -72,6 +82,51 @@ def write_level(level):
     text, n = re.subn(r'(?m)^(level\s*[:=]).*$', r'\g<1> %d' % level, text, count=1)
     if not n:
         text = re.sub(r'(?m)^\[second_row\][^\n]*\n', lambda m: m.group(0) + 'level: %d\n' % level, text, count=1)
+    with open(SETTINGS, 'w') as f:
+        f.write(text)
+    lava_owned(SETTINGS)
+
+
+def read_feeders():
+    if not os.path.exists(SETTINGS):
+        return False
+    cfg = configparser.ConfigParser(inline_comment_prefixes=('#', ';'), interpolation=None)
+    try:
+        cfg.read(SETTINGS)
+        return cfg.getboolean('second_row', 'feeders', fallback=False)
+    except (configparser.Error, ValueError):
+        return False
+
+
+def read_setting(name, fallback=''):
+    if not os.path.exists(SETTINGS):
+        return fallback
+    cfg = configparser.ConfigParser(inline_comment_prefixes=('#', ';'), interpolation=None)
+    try:
+        cfg.read(SETTINGS)
+        return cfg.get('second_row', name, fallback=fallback).strip()
+    except configparser.Error:
+        return fallback
+
+
+def write_feeders(enabled):
+    text = open(SETTINGS).read()
+    value = 'true' if enabled else 'false'
+    text, n = re.subn(r'(?m)^(feeders\s*[:=]).*$', r'\g<1> %s' % value, text, count=1)
+    if not n:
+        text = re.sub(r'(?m)^\[second_row\][^\n]*\n', lambda m: m.group(0) + 'feeders: %s\n' % value,
+                      text, count=1)
+    with open(SETTINGS, 'w') as f:
+        f.write(text)
+    lava_owned(SETTINGS)
+
+
+def write_setting(name, value):
+    text = open(SETTINGS).read()
+    text, n = re.subn(r'(?m)^(%s\s*[:=]).*$' % re.escape(name), r'\g<1> %s' % value, text, count=1)
+    if not n:
+        text = re.sub(r'(?m)^\[second_row\][^\n]*\n',
+                      lambda m: m.group(0) + '%s: %s\n' % (name, value), text, count=1)
     with open(SETTINGS, 'w') as f:
         f.write(text)
     lava_owned(SETTINGS)
@@ -156,8 +211,9 @@ def detect():
             heads.append((port, m.group(2), m.group(1)))
         m = re.fullmatch(r'usb-Klipper_rp2350-.*_([0-9A-Za-z]+)-if00', n)
         if m:
-            lifts.append(m.group(1))
+            lifts.append((port, m.group(1)))
     heads.sort()
+    lifts.sort()
     try:
         fw = open(VERSION_FILE).readline().strip()
     except OSError:
@@ -171,7 +227,11 @@ def detect():
         say('  none (is the second HUB board connected and powered?)')
     if len(heads) > 4:
         say('  more than 4: only H4-H7 are supported')
-    say('Lift Pico (rp2350): %s' % (', '.join(lifts) or 'none found'))
+    for i, (port, chip) in enumerate(lifts):
+        role = 'lift/Pico A' if i == 0 else ('feeder/Pico B' if i == 1 else 'extra')
+        say('Pico %s: chip id %s, port %s' % (role, chip, port or '?'))
+    if not lifts:
+        say('Pico: none found')
     if os.path.exists(SETTINGS):
         say('%s exists and is left as it is. Compare the chip ids above with it.' % SETTINGS)
         return
@@ -179,15 +239,21 @@ def detect():
         raise SystemExit('No settings written: no second-row heads found.')
     example = configparser.ConfigParser(inline_comment_prefixes=('#', ';'), interpolation=None)
     example.read(SHARE + '/second_row.example.cfg')
+    lift_chip = lifts[0][1] if lifts else ''
+    feeder_chip = lifts[1][1] if len(lifts) > 1 else ''
     lines = ['# Second-row settings of this printer, written by "second-row-config detect" (%s). Every key is'
              % time.strftime('%Y-%m-%d'),
              '# explained in %s/second_row.example.cfg.' % SHARE.replace(P, '', 1),
              '# H4, H5, ... are the heads in USB port order of the second HUB board: put each head in the holder',
              '# whose park_position is given below, or swap the chip ids.',
-             '[second_row]', 'level: 0', 'lift_chip_id: %s' % (lifts[0] if len(lifts) == 1 else ''),
+             '[second_row]', 'level: 0', 'feeders: false',
+             'lift_chip_id: %s' % lift_chip, 'feeder_chip_id: %s' % feeder_chip,
+             'hub2_chip_id: %s' % feeder_chip,
              'up_turns: %s' % example.get('second_row', 'up_turns', fallback='-2.7')]
-    if len(lifts) != 1:
-        lines.insert(4, '# Lift Pico: %s found, fill in lift_chip_id by hand' % (len(lifts) or 'none'))
+    if not lifts:
+        lines.insert(4, '# No Pico found; fill in lift_chip_id after connecting it')
+    elif len(lifts) > 1:
+        lines.insert(4, '# Two or more Picos found: sorted by USB port as Pico A then Pico B; check the ids before enabling feeders')
     for i, (port, chip, _) in enumerate(heads[:4]):
         n = 4 + i
         sec = 'head %d' % n
@@ -227,6 +293,90 @@ def main():
         say(status())
     elif cmd == 'detect':
         detect()
+    elif cmd == 'feeder-status':
+        say('enabled' if read_feeders() else 'disabled')
+    elif cmd == 'hub-control-status':
+        mode = read_setting('hub_power_control', 'none').lower()
+        say(mode if mode in ('none', 'relay', 'native') else 'none')
+    elif cmd == 'hub-boot-status':
+        say('enabled' if read_setting('hub_boot_control', 'false').lower() == 'true' else 'disabled')
+    elif cmd == 'hub-auto-update-status':
+        say('enabled' if read_setting('hub_auto_update_on_upgrade', 'false').lower() == 'true' else 'disabled')
+    elif cmd == 'hub-update-status':
+        say('pending' if os.path.exists(CONFIG + '/extended/.second-row-firmware-update') else 'none')
+    elif cmd == 'feeders':
+        action = sys.argv[2] if len(sys.argv) > 2 else ''
+        if action not in ('on', 'off'):
+            raise SystemExit('feeders must be on or off')
+        if not os.path.exists(SETTINGS):
+            raise SystemExit('No %s yet: run "second-row-config detect" first.' % SETTINGS)
+        old_text = open(SETTINGS).read()
+        write_feeders(action == 'on')
+        level = read_level()
+        try:
+            if level:
+                migrate_phase()
+                generate(level)
+                link()
+        except SystemExit:
+            with open(SETTINGS, 'w') as f:
+                f.write(old_text)
+            lava_owned(SETTINGS)
+            raise
+        say('second row feeders: %s%s' % (action, ', level %d' % level if level else ' (row disabled)'))
+    elif cmd == 'hub-control':
+        mode = sys.argv[2] if len(sys.argv) > 2 else ''
+        if mode not in ('none', 'relay', 'native'):
+            raise SystemExit('hub-control must be none, relay or native')
+        if not os.path.exists(SETTINGS):
+            raise SystemExit('No %s yet: run "second-row-config detect" first.' % SETTINGS)
+        old_text = open(SETTINGS).read()
+        write_setting('hub_power_control', mode)
+        level = read_level()
+        try:
+            if level:
+                migrate_phase()
+                generate(level)
+                link()
+        except SystemExit:
+            with open(SETTINGS, 'w') as f:
+                f.write(old_text)
+            lava_owned(SETTINGS)
+            raise
+        say('second HUB power control: %s%s' % (mode, ', level %d' % level if level else ' (row disabled)'))
+    elif cmd == 'hub-boot':
+        action = sys.argv[2] if len(sys.argv) > 2 else ''
+        if action not in ('on', 'off'):
+            raise SystemExit('hub-boot must be on or off')
+        if not os.path.exists(SETTINGS):
+            raise SystemExit('No %s yet: run "second-row-config detect" first.' % SETTINGS)
+        old_text = open(SETTINGS).read()
+        write_setting('hub_boot_control', 'true' if action == 'on' else 'false')
+        level = read_level()
+        try:
+            if level:
+                migrate_phase()
+                generate(level)
+                link()
+        except SystemExit:
+            with open(SETTINGS, 'w') as f:
+                f.write(old_text)
+            lava_owned(SETTINGS)
+            raise
+        say('second HUB BOOT control: %s%s' % (action, ', level %d' % level if level else ' (row disabled)'))
+    elif cmd == 'hub-auto-update':
+        action = sys.argv[2] if len(sys.argv) > 2 else ''
+        if action not in ('on', 'off'):
+            raise SystemExit('hub-auto-update must be on or off')
+        if not os.path.exists(SETTINGS):
+            raise SystemExit('No %s yet: run "second-row-config detect" first.' % SETTINGS)
+        if action == 'on':
+            if read_setting('hub_boot_control', 'false').lower() != 'true':
+                raise SystemExit('Enable second HUB targeted BOOT control before automatic firmware updates.')
+            if read_setting('hub_power_control', 'none').lower() not in ('relay', 'native'):
+                raise SystemExit('Enable second HUB power control before automatic firmware updates.')
+        write_setting('hub_auto_update_on_upgrade', 'true' if action == 'on' else 'false')
+        say('automatic second-row updates after firmware upgrades: %s' % action)
     elif cmd == 'level':
         level = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 0
         if level not in LEVELS:
@@ -264,7 +414,10 @@ def main():
                 f.write(str(e) + '\n')
             raise
     else:
-        raise SystemExit('usage: second-row-config detect | level 1-4 | disable | status | boot')
+        raise SystemExit('usage: second-row-config detect | level 1-4 | feeders on|off | '
+                         'hub-control none|relay|native | hub-boot on|off | hub-auto-update on|off | disable | '
+                         'status | feeder-status | hub-control-status | hub-boot-status | hub-auto-update-status | '
+                         'hub-update-status | boot')
 
 
 if __name__ == '__main__':

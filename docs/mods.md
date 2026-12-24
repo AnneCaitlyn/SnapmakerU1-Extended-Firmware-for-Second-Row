@@ -24,7 +24,8 @@ specific profile for them. These currently include `devel`, `qemu`, `afc`, and
 `multiace`.
 
 This checkout also has the experimental `secondrow` profile. It adds 1 to 4
-extra physical toolheads and is disabled at runtime until configured. See
+extra physical toolheads, optional feeder modules, and guarded updates for the
+second toolhead bank. It is disabled at runtime until configured. See
 [`overlays/mods/secondrow/README.md`](../overlays/mods/secondrow/README.md)
 for the hardware, limits, and bring-up steps.
 

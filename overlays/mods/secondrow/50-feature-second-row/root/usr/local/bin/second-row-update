@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+# Guarded second-HUB head firmware updater. It stops the main Klipper, runs a temporary one-MCU Klipper config
+# that selects exactly one BOOT line and performs the bank-wide timed power cycle, verifies that exactly one
+# 2e3c:df11 device exists, then flashes only after --execute was given.
+import argparse, configparser, glob, json, os, subprocess, sys, time, urllib.error, urllib.request
+
+PREFIX = os.environ.get('SECOND_ROW_PREFIX', '')
+SETTINGS = PREFIX + '/oem/printer_data/config/extended/second_row.cfg'
+SHARE = PREFIX + '/usr/local/share/second-row'
+KLIPPY = PREFIX + '/home/lava/klipper/klippy/klippy.py'
+BY_ID = PREFIX + '/dev/serial/by-id'
+RUN = PREFIX + '/run/second-row-update'
+PENDING = PREFIX + '/oem/printer_data/config/extended/.second-row-firmware-update'
+VERSION = PREFIX + '/home/lava/firmware_MCU/VERSION'
+MOONRAKER = os.environ.get('MOONRAKER_URL', 'http://127.0.0.1:7125').rstrip('/')
+STOP = PREFIX + '/etc/init.d/S60klipper'
+
+
+def fail(message):
+    raise SystemExit('second-row-update: ' + message)
+
+
+def request(path):
+    try:
+        with urllib.request.urlopen(MOONRAKER + path, timeout=10) as response:
+            return json.load(response)
+    except (OSError, urllib.error.URLError, ValueError) as e:
+        fail('Moonraker query failed: %s' % e)
+
+
+def printer_state():
+    data = request('/printer/objects/query?print_stats')
+    return data.get('result', {}).get('status', {}).get('print_stats', {}).get('state', 'unknown')
+
+
+def run(command, check=True, timeout=None):
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=timeout)
+    if check and result.returncode:
+        fail('command failed (%d): %s\n%s' %
+             (result.returncode, ' '.join(command), result.stdout.strip()))
+    return result
+
+
+def read_settings():
+    if not os.path.isfile(SETTINGS):
+        fail('missing %s; run second-row-config detect first' % SETTINGS)
+    cfg = configparser.ConfigParser(inline_comment_prefixes=('#', ';'), interpolation=None)
+    cfg.read(SETTINGS)
+    if not cfg.has_section('second_row'):
+        fail('missing [second_row] in %s' % SETTINGS)
+    return cfg
+
+
+def pin(cfg, name, fallback):
+    return cfg.get('second_row', name, fallback=fallback).strip()
+
+
+def integer(cfg, name, fallback):
+    try:
+        return cfg.getint('second_row', name, fallback=fallback)
+    except ValueError:
+        fail('%s must be an integer' % name)
+
+
+def level(cfg, name, fallback=0):
+    value = integer(cfg, name, fallback)
+    if value not in (0, 1):
+        fail('%s must be 0 or 1' % name)
+    return value
+
+
+def dfu_devices():
+    result = run(['dfu-util', '-l'], check=False)
+    return [line.strip() for line in result.stdout.splitlines() if '2e3c:df11' in line.lower()]
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description='Target one second-row head for a controlled DFU update; default is preflight/dry-run.')
+    ap.add_argument('--tool', type=int, choices=range(4, 8), help='target physical tool T4-T7')
+    ap.add_argument('--firmware', help='AT32F415 raw firmware .bin to flash (required with --execute)')
+    ap.add_argument('--execute', action='store_true', help='stop Klipper, enter DFU and flash; otherwise only preflight')
+    ap.add_argument('--mark-upgrade', action='store_true',
+                    help='record a pending T4-T7 update for the next boot after a firmware image upgrade')
+    ap.add_argument('--auto-all', action='store_true',
+                    help='process a pending upgrade before normal Klipper starts')
+    ap.add_argument('--plan-only', action='store_true',
+                    help='with --auto-all, list pending targets without changing hardware')
+    ap.add_argument('--cancel-pending', action='store_true',
+                    help='remove a pending post-upgrade T4-T7 update marker')
+    ap.add_argument('--pending-status', action='store_true',
+                    help='report whether a post-upgrade T4-T7 update is pending')
+    ap.add_argument('--preklipper', action='store_true',
+                    help='run from early boot; do not query or stop/start the Klipper service')
+    ap.add_argument('--address', default='0x08000000', help='DFU write address (default: 0x08000000)')
+    ap.add_argument('--settle', type=float, default=30.0, help='seconds to wait for the target DFU device')
+    args = ap.parse_args()
+
+    if args.cancel_pending:
+        try:
+            os.remove(PENDING)
+            print('Second-row firmware update retry canceled.')
+        except FileNotFoundError:
+            print('No second-row firmware update was pending.')
+        return
+    if args.pending_status:
+        print('pending' if os.path.exists(PENDING) else 'none')
+        return
+    if args.mark_upgrade and not os.path.isfile(SETTINGS):
+        print('second-row-update: no configured second row; nothing to schedule')
+        return
+    cfg = read_settings()
+    row = cfg['second_row']
+    if args.mark_upgrade:
+        if not row.getboolean('hub_auto_update_on_upgrade', fallback=False):
+            print('second-row-update: automatic extra-head updates after firmware upgrades are disabled')
+            return
+        if not row.getboolean('hub_boot_control', fallback=False):
+            fail('hub_boot_control must be enabled before the firmware upgrade is started')
+        mode = row.get('hub_power_control', 'none').strip().lower()
+        if mode not in ('relay', 'native'):
+            fail('hub_power_control must be relay or native before the firmware upgrade is started')
+        os.makedirs(os.path.dirname(PENDING), exist_ok=True)
+        with open(PENDING, 'w') as f:
+            f.write('requested=%d\n' % int(time.time()))
+        print('Second-row extra-head update scheduled for the next firmware boot.')
+        return
+    if args.auto_all:
+        if not os.path.exists(PENDING):
+            return
+        if not row.getboolean('hub_auto_update_on_upgrade', fallback=False):
+            print('second-row-update: pending update ignored because automatic updates are now disabled')
+            return
+        tools = [n for n in range(4, 8) if cfg.has_section('head %d' % n)]
+        if not tools:
+            fail('pending update exists but no [head 4]-[head 7] sections are configured')
+        firmware = args.firmware or PREFIX + '/home/lava/firmware_MCU/at32f415.bin'
+        if not os.path.isfile(firmware):
+            fail('new toolhead firmware is missing: %s' % firmware)
+        try:
+            firmware_version = open(VERSION).readline().strip()
+        except OSError:
+            fail('new toolhead firmware version is missing: %s' % VERSION)
+        if not firmware_version:
+            fail('new toolhead firmware version is empty: %s' % VERSION)
+        if args.plan_only:
+            for tool in tools:
+                chip = cfg.get('head %d' % tool, 'chip_id', fallback='').strip()
+                if glob.glob(BY_ID + '/usb-Klipper_stm32f105xc-%s_%s-if00' % (firmware_version, chip)):
+                    print('would skip T%d: it already reports %s' % (tool, firmware_version))
+                else:
+                    print('would update T%d from %s with independent Pico B power/BOOT control' % (tool, firmware))
+            return
+        for tool in tools:
+            chip = cfg.get('head %d' % tool, 'chip_id', fallback='').strip()
+            if glob.glob(BY_ID + '/usb-Klipper_stm32f105xc-%s_%s-if00' % (firmware_version, chip)):
+                print('T%d already reports the new firmware %s; skipping' % (tool, firmware_version))
+                continue
+            command = [sys.executable, os.path.abspath(__file__), '--tool', str(tool),
+                       '--firmware', firmware, '--execute', '--preklipper',
+                       '--address', args.address, '--settle', str(args.settle)]
+            run(command)
+        os.remove(PENDING)
+        print('Second-row extra-head update complete for T%s.' % ',T'.join(str(t) for t in tools))
+        return
+    if args.tool is None:
+        fail('--tool 4..7 is required unless --mark-upgrade or --auto-all is used')
+    if not row.getboolean('hub_boot_control', fallback=False):
+        fail('hub_boot_control is false')
+    mode = row.get('hub_power_control', 'none').strip().lower()
+    if mode not in ('relay', 'native'):
+        fail('hub_power_control must be relay or native')
+    hub_chip = row.get('hub2_chip_id', row.get('feeder_chip_id', '')).strip()
+    if not hub_chip:
+        fail('hub2_chip_id is empty')
+    head_section = 'head %d' % args.tool
+    if not cfg.has_section(head_section):
+        fail('no [%s] in the settings' % head_section)
+    head_chip = cfg.get(head_section, 'chip_id', fallback='').strip()
+    if not head_chip:
+        fail('[%s] has no chip_id' % head_section)
+
+    power_pin = pin(cfg, 'hub_power_pin', 'hub2:gpio6')
+    power_on = level(cfg, 'hub_power_on_level', 0)
+    power_off = 1 - power_on
+    boot_active = level(cfg, 'hub_boot_active_level', 0)
+    boot_idle = level(cfg, 'hub_boot_idle_level', 1)
+    if boot_active == boot_idle:
+        fail('hub boot active and idle levels must differ')
+    off_ms = integer(cfg, 'hub_power_off_ms', 10000)
+    if off_ms < 10000:
+        fail('hub_power_off_ms must be at least 10000')
+    default_boot_pins = {4: 'hub2:gpio0', 5: 'hub2:gpio1', 6: 'hub2:gpio2', 7: 'hub2:gpio3'}
+    boot_pins = {}
+    for n in range(4, 8):
+        if cfg.has_section('head %d' % n):
+            boot_pins[n] = pin(cfg, 'hub_boot_%d_pin' % n, default_boot_pins[n])
+    if args.tool not in boot_pins:
+        fail('T%d has no configured BOOT pin' % args.tool)
+
+    target_paths = BY_ID + '/*_' + head_chip + '-if00'
+    target_deadline = time.monotonic() + (30.0 if args.preklipper else 0.5)
+    while not glob.glob(target_paths) and time.monotonic() < target_deadline:
+        time.sleep(0.5)
+    if not glob.glob(target_paths):
+        fail('target head chip %s is not present in %s' % (head_chip, BY_ID))
+    if args.execute and os.path.isdir(BY_ID):
+        dfu_now = dfu_devices()
+        if dfu_now:
+            fail('DFU device already present; power-cycle the bank before selecting T%d' % args.tool)
+
+    if not os.path.isfile(KLIPPY):
+        fail('missing %s' % KLIPPY)
+
+    os.makedirs(RUN, exist_ok=True)
+    config_path = RUN + '/hub-update.cfg'
+    gcode_path = RUN + '/hub-update.gcode'
+    text = [
+        '[mcu]',
+        'serial: /dev/ttyS6',
+        '',
+        '[mcu hub2]',
+        'serial: /dev/serial/by-id/usb-Klipper_rp2350-00000000000000-0000000000_%s-if00' % hub_chip,
+        '',
+        '[printer]',
+        'kinematics: none',
+        'max_velocity: 1',
+        'max_accel: 1',
+        'max_logical_extruder_num: 32',
+        'max_physical_extruder_num: 4',
+        '',
+        '[output_pin sr_hub_power]',
+        'pin: %s' % power_pin,
+        'value: %d' % power_off,
+        'shutdown_value: %d' % power_on,
+    ]
+    for n, boot_pin in sorted(boot_pins.items()):
+        text += [
+            '',
+            '[output_pin sr_hub_boot%d]' % n,
+            'pin: %s' % boot_pin,
+            'value: %d' % (boot_active if n == args.tool else boot_idle),
+            'shutdown_value: %d' % boot_idle,
+        ]
+    with open(config_path, 'w') as f:
+        f.write('\n'.join(text) + '\n')
+    with open(gcode_path, 'w') as f:
+        f.write('G4 P%d\nSET_PIN PIN=sr_hub_power VALUE=%d\nG4 P1000\n' % (off_ms, power_on))
+
+    flash = [
+        'dfu-util', '-d', ',2e3c:df11', '-a', '0',
+        '-s', '%s:leave' % args.address, '-D', os.path.abspath(args.firmware or '<FIRMWARE.bin>')
+    ]
+    print('target: T%d, chip %s, BOOT %s active=%d idle=%d' %
+          (args.tool, head_chip, boot_pins[args.tool], boot_active, boot_idle))
+    print('power: %s level %d=on, off for %d ms' % (power_pin, power_on, off_ms))
+    print('temporary config: %s' % config_path)
+    print('flash command: %s' % ' '.join(flash))
+    if not args.execute:
+        print('DRY RUN: hardware is unchanged. Add --execute --firmware FILE only after bench verification.')
+        return
+    if not args.firmware or not os.path.isfile(args.firmware):
+        fail('--execute requires an existing --firmware file')
+    if not args.preklipper:
+        state = printer_state()
+        if state in ('printing', 'paused'):
+            fail('printer is %s; finish or cancel the print first' % state)
+    if PREFIX == '' and os.geteuid() != 0:
+        fail('run as root for the service stop/restart and DFU operation')
+    stopped = False
+    try:
+        if not args.preklipper:
+            run([STOP, 'stop'])
+            stopped = True
+        command = [
+            sys.executable, KLIPPY, config_path, '-i', gcode_path,
+            '-o', RUN + '/hub-update.serial', '-v', '-l', RUN + '/hub-update.log'
+        ]
+        run(command, timeout=max(60, off_ms / 1000 + 30))
+        deadline = time.monotonic() + args.settle
+        while time.monotonic() < deadline:
+            found = dfu_devices()
+            if len(found) == 1:
+                print('DFU target found: ' + found[0])
+                break
+            if len(found) > 1:
+                fail('more than one DFU device appeared; refusing to flash')
+            time.sleep(0.5)
+        else:
+            fail('no unique 2e3c:df11 DFU device appeared within %.1f s' % args.settle)
+        run(flash)
+        print('flash complete; restarting Klipper')
+    finally:
+        if stopped:
+            run([STOP, 'start'], check=False)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if glob.glob(BY_ID + '/*_' + head_chip + '-if00'):
+            print('T%d is back in Klipper mode as chip %s' % (args.tool, head_chip))
+            return
+        time.sleep(0.5)
+    fail('flash completed but T%d did not return to Klipper mode' % args.tool)
+
+
+if __name__ == '__main__':
+    main()

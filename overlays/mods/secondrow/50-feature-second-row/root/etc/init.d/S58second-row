@@ -6,6 +6,15 @@
 
 case "$1" in
     start|restart|reload)
+        if [ -f /oem/printer_data/config/extended/.second-row-firmware-update ]; then
+            echo "Second row: updating extra toolheads for the new firmware before Klipper starts..."
+            if /usr/local/bin/second-row-update --auto-all > /run/second-row-update.log 2>&1; then
+                cat /run/second-row-update.log
+            else
+                cat /run/second-row-update.log
+                exit 1
+            fi
+        fi
         echo "Second row: generating the Klipper configs..."
         /usr/local/bin/second-row-config boot 2>&1 | tee /run/second-row.log
         ;;

@@ -1,0 +1,8 @@
+--- a/18_firmware_upgrade.yaml
++++ b/18_firmware_upgrade.yaml
+@@ -180,4 +180,5 @@
+                 print(f"Starting upgrade ({actual_size // 1024 // 1024} MB)...")
+                 sys.stdout.flush()
++                subprocess.run(["/usr/local/bin/second-row-update", "--mark-upgrade"], check=True)
+                 proc = subprocess.Popen(
+                     ["/home/lava/bin/systemUpgrade.sh", "upgrade", "all", BIN_FILE],

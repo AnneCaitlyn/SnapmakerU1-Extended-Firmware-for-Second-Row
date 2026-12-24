@@ -16,6 +16,7 @@ GENERATOR = SHARE / "make_second_row_tools_cfg.py"
 SETTINGS = SHARE / "second_row.example.cfg"
 RACK_TEMPLATE = SHARE / "rack_lift.cfg"
 CONFIG_COMMAND = HERE.parent / "root/usr/local/bin/second-row-config"
+UPDATE_COMMAND = HERE.parent / "root/usr/local/bin/second-row-update"
 
 
 class SecondRowGeneratorTest(unittest.TestCase):
@@ -83,6 +84,29 @@ class SecondRowGeneratorTest(unittest.TestCase):
             self.assertIn("slow_move_speed: 45", tools)
             self.assertIn("grab_speed: 30", tools)
             self.assertIn("switch_accel: 7000", tools)
+
+    def test_feeders_generate_second_pico_and_automatic_load_macros(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            settings = directory / "feeders.cfg"
+            settings.write_text(
+                SETTINGS.read_text()
+                .replace("feeders: false", "feeders: true")
+                .replace(
+                    "feeder_chip_id: REPLACE_WITH_FEEDER_PICO_CHIP_ID",
+                    "feeder_chip_id: FEEDER0002",
+                )
+            )
+
+            result, tools_path, _ = self.run_generator(directory, settings)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            tools = tools_path.read_text()
+            self.assertIn("[mcu hub2]", tools)
+            self.assertIn("[filament_feed left2]", tools)
+            self.assertIn("[filament_feed right2]", tools)
+            self.assertIn("[filament_entangle_detect e6_filament]", tools)
+            self.assertIn("AUTO_FEEDING EXTRUDER={tool} LOAD=1", tools)
+            self.assertIn("AUTO_FEEDING EXTRUDER={tool} UNLOAD=1", tools)
 
     def test_bad_settings_fail_without_output(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -159,6 +183,79 @@ class SecondRowGeneratorTest(unittest.TestCase):
             self.assertEqual(disabled.returncode, 0, disabled.stdout + disabled.stderr)
             self.assertFalse((klipper / "second_row_tools.cfg").exists())
             self.assertFalse((klipper / "rack_lift.cfg").exists())
+
+    def test_updater_preflight_and_pending_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = pathlib.Path(temp)
+            config = prefix / "oem/printer_data/config/extended"
+            by_id = prefix / "dev/serial/by-id"
+            firmware = prefix / "home/lava/firmware_MCU"
+            klippy = prefix / "home/lava/klipper/klippy/klippy.py"
+            config.mkdir(parents=True)
+            by_id.mkdir(parents=True)
+            firmware.mkdir(parents=True)
+            klippy.parent.mkdir(parents=True)
+            (config / "second_row.cfg").write_text(
+                "[second_row]\n"
+                "hub_boot_control: true\n"
+                "hub_power_control: relay\n"
+                "hub2_chip_id: HUB0002\n"
+                "hub_power_pin: hub2:gpio6\n"
+                "hub_power_on_level: 0\n"
+                "hub_power_off_ms: 10000\n"
+                "hub_boot_active_level: 0\n"
+                "hub_boot_idle_level: 1\n"
+                "hub_boot_4_pin: hub2:gpio0\n"
+                "hub_auto_update_on_upgrade: true\n"
+                "\n"
+                "[head 4]\n"
+                "chip_id: HEAD0004\n"
+            )
+            (by_id / "usb-Klipper_stm32f105xc-old_HEAD0004-if00").write_text("")
+            (firmware / "at32f415.bin").write_bytes(b"firmware")
+            klippy.write_text("")
+            env = os.environ.copy()
+            env["SECOND_ROW_PREFIX"] = str(prefix)
+
+            preflight = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(UPDATE_COMMAND),
+                    "--tool",
+                    "4",
+                    "--firmware",
+                    str(firmware / "at32f415.bin"),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(preflight.returncode, 0, preflight.stdout + preflight.stderr)
+            self.assertIn("DRY RUN: hardware is unchanged", preflight.stdout)
+            generated = (prefix / "run/second-row-update/hub-update.cfg").read_text()
+            self.assertIn("[output_pin sr_hub_boot4]", generated)
+            self.assertIn("pin: hub2:gpio0", generated)
+            self.assertIn("value: 0", generated)
+
+            marked = subprocess.run(
+                [sys.executable, "-I", str(UPDATE_COMMAND), "--mark-upgrade"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(marked.returncode, 0, marked.stdout + marked.stderr)
+            marker = config / ".second-row-firmware-update"
+            self.assertTrue(marker.exists())
+
+            canceled = subprocess.run(
+                [sys.executable, "-I", str(UPDATE_COMMAND), "--cancel-pending"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(canceled.returncode, 0, canceled.stdout + canceled.stderr)
+            self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

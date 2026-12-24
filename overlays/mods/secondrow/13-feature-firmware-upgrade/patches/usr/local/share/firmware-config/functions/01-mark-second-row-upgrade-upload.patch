@@ -1,0 +1,10 @@
+--- a/30_upgrade.yaml
++++ b/30_upgrade.yaml
+@@ -62,2 +62,3 @@
+     echo "Starting upgrade ($(($size / 1024 / 1024)) MB)..."
++    /usr/local/bin/second-row-update --mark-upgrade || exit $?
+     /home/lava/bin/systemUpgrade.sh upgrade all /userdata/url_upgrade.bin
+@@ -108,2 +109,3 @@
+     echo "Starting upgrade ($(($size / 1024 / 1024)) MB)..."
++    /usr/local/bin/second-row-update --mark-upgrade || exit $?
+     /home/lava/bin/systemUpgrade.sh upgrade all "$1"
